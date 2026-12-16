@@ -18,6 +18,7 @@ const state = {
   autosaveHandle: null,
   evalDraft: null,
   cheatTab: "all", // all | answer | hints
+  qbShowAnswers: false,
 };
 
 function t(key) {
@@ -1719,6 +1720,11 @@ async function renderQuestionBank(initialFilter = {}) {
       <div class="panel-header">
         <h2 class="panel-title">${esc(t("nav_bank"))}</h2>
         <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          <button class="btn btn-sm ${state.qbShowAnswers ? "btn-success" : ""}" id="qbToggleAllAnswersBtn">
+            ${state.qbShowAnswers
+              ? (state.uiLang === "ar" ? "🙈 إخفاء كل الإجابات" : "🙈 Hide All Answers")
+              : (state.uiLang === "ar" ? "👁 إظهار كل الإجابات" : "👁 Show All Answers")}
+          </button>
           <button class="btn btn-sm btn-primary" onclick="openQuestionEditorModal(null)">${esc(t("btn_add_question"))}</button>
           <button class="btn btn-sm" onclick="openImportBankModal()">📥 ${esc(t("btn_import"))}</button>
           <a class="btn btn-sm" href="/api/questions/export?format=yaml" download>📤 YAML</a>
@@ -1766,17 +1772,58 @@ async function renderQuestionBank(initialFilter = {}) {
     if (st === "needs_ver") params.set("needs_verification", "true");
     if (st === "ar_rev") params.set("ar_needs_review", "true");
 
+    const ar = state.uiLang === "ar";
     const list = await api(`/api/questions?${params.toString()}`);
     const rows = list
-      .map(
-        (q) => `
+      .map((q) => {
+        const kpsHtml = (q.knowledge_points || [])
+          .map((k) => `<li><code dir="ltr">${esc(k.id)}</code> — ${formatCodeInline(k.text)}</li>`)
+          .join("");
+        const critHtml = (q.evaluation_criteria || [])
+          .map((c) => `<li>${formatCodeInline(c)}</li>`)
+          .join("");
+        const hintsArr = (ar ? q.hints?.ar : q.hints?.en) || q.hints?.en || [];
+        const hintsHtml = hintsArr.map((h) => `<li>${formatCodeInline(h)}</li>`).join("");
+        const weakHtml = (q.weak_indicators || []).map((w) => `<li>${formatCodeInline(w)}</li>`).join("");
+        const twistTxt = ar && q.twist_probe?.ar ? q.twist_probe.ar : q.twist_probe?.en || "";
+
+        return `
         <tr>
           <td><code dir="ltr">${esc(q.id)}</code><div style="font-size:11px;color:var(--text-muted)">v${q.version_num || 1}</div></td>
           <td><span class="badge badge-topic">${esc(q.topic)}</span><div style="font-size:11.5px;color:var(--text-secondary)">${esc(q.subtopic)}</div></td>
           <td><span class="badge badge-level">L${q.level}</span> <span class="badge badge-medium">${esc(q.type)}</span></td>
-          <td style="max-width:430px;">
-            <div lang="en" dir="ltr" style="font-size:13px;">${formatCodeInline(q.en.question)}</div>
+          <td style="min-width:340px;max-width:540px;">
+            <div lang="en" dir="ltr" style="font-size:13px;font-weight:500;">${formatCodeInline(q.en.question)}</div>
             <div lang="ar" dir="rtl" style="font-size:13px;color:var(--text-secondary);margin-top:4px;">${formatCodeInline(q.ar.question)}</div>
+            <details class="qb-answer-inline" ${state.qbShowAnswers ? "open" : ""}>
+              <summary>${ar ? "✅ عرض الإجابة الصحيحة والـ Twist والتلميحات" : "✅ View Expected Answer, Twist Key & Hints"}</summary>
+              <div class="qb-answer-body">
+                <div>
+                  <strong style="color:var(--emerald)">${ar ? "الإجابة الصحيحة المتوقعة:" : "Expected Correct Answer:"}</strong>
+                  <ul>${kpsHtml}</ul>
+                </div>
+                ${
+                  twistTxt
+                    ? `<div><strong style="color:var(--amber)">⚡ Twist:</strong> ${formatCodeInline(twistTxt)}</div>`
+                    : ""
+                }
+                ${
+                  critHtml
+                    ? `<div><strong style="color:var(--amber)">${ar ? "إجابة الـ Twist ومعيار الاجتياز:" : "Twist Answer & Passing Criteria:"}</strong><ul>${critHtml}</ul></div>`
+                    : ""
+                }
+                ${
+                  hintsHtml
+                    ? `<div><strong style="color:var(--accent)">💡 ${ar ? "تلميحات المحاور:" : "Interviewer Hints:"}</strong><ul>${hintsHtml}</ul></div>`
+                    : ""
+                }
+                ${
+                  weakHtml
+                    ? `<div><strong style="color:var(--rose)">⚑ ${ar ? "علامات الحفظ والإنذار:" : "Red Flags:"}</strong><ul>${weakHtml}</ul></div>`
+                    : ""
+                }
+              </div>
+            </details>
           </td>
           <td>
             <span class="badge ${q.status === "reviewed" ? "badge-reviewed" : "badge-draft"}">${esc(q.status)}</span>
@@ -1784,8 +1831,8 @@ async function renderQuestionBank(initialFilter = {}) {
           </td>
           <td>
             <div style="display:flex;gap:5px;flex-wrap:wrap;">
-              <button class="btn btn-sm btn-primary" onclick="openQuestionGuideModal('${esc(q.id)}')" title="View Expected Answer Key, Twist Answer &amp; Coaching Hints">
-                ${state.uiLang === "ar" ? "💡 الإجابة والتلميحات" : "💡 Guide"}
+              <button class="btn btn-sm btn-primary" onclick="openQuestionGuideModal('${esc(q.id)}')" title="Open full Answer Key, Hints &amp; Interaction Playbook">
+                ${ar ? "💡 الدليل" : "💡 Guide"}
               </button>
               ${
                 q.status !== "reviewed"
@@ -1796,8 +1843,8 @@ async function renderQuestionBank(initialFilter = {}) {
               <button class="btn btn-sm btn-danger" onclick="retireQuestionById('${esc(q.id)}')">Retire</button>
             </div>
           </td>
-        </tr>`
-      )
+        </tr>`;
+      })
       .join("");
 
     document.getElementById("qbTableWrap").innerHTML = `
@@ -1811,6 +1858,21 @@ async function renderQuestionBank(initialFilter = {}) {
   };
 
   window.reloadQuestionBankTable = loadList;
+  document.getElementById("qbToggleAllAnswersBtn").addEventListener("click", () => {
+    state.qbShowAnswers = !state.qbShowAnswers;
+    const btn = document.getElementById("qbToggleAllAnswersBtn");
+    btn.classList.toggle("btn-success", state.qbShowAnswers);
+    btn.textContent = state.qbShowAnswers
+      ? state.uiLang === "ar"
+        ? "🙈 إخفاء كل الإجابات"
+        : "🙈 Hide All Answers"
+      : state.uiLang === "ar"
+        ? "👁 إظهار كل الإجابات"
+        : "👁 Show All Answers";
+    document.querySelectorAll(".qb-answer-inline").forEach((d) => {
+      d.open = state.qbShowAnswers;
+    });
+  });
   ["qbSearch", "qbTopic", "qbLevel", "qbStatus"].forEach((id) =>
     document.getElementById(id).addEventListener("input", loadList)
   );

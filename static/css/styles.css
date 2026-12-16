@@ -717,6 +717,37 @@ code {
   border-block-end: none;
 }
 
+.qb-answer-inline {
+  margin-block-start: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-inline-start: 3px solid var(--emerald);
+  border-radius: 9px;
+  padding: 7px 11px;
+  font-size: 12.6px;
+}
+
+.qb-answer-inline summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--emerald);
+  user-select: none;
+}
+
+.qb-answer-body {
+  margin-block-start: 8px;
+  padding-block-start: 8px;
+  border-block-start: 1px dashed var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.qb-answer-body ul {
+  margin: 3px 0 0;
+  padding-inline-start: 18px;
+}
+
 .playbook-steps {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
