@@ -1,0 +1,99 @@
+source_file,original_text,language,topic_guess,question_type,level_guess,verdict,notes
+additional.md,Comparator vs Comparable comparison table and Student sorting snippet,en,java-core,direct-comparison,2,MERGE,Duplicate of workfall second interview.md Comparable vs Comparator; merged into JAVA-COL-L2-03
+challenges.md,1. Write a function to reverse a string,en,java-core,coding-trivial,1,DROP,Trivial textbook coding exercise; tests syntax recall rather than backend engineering
+challenges.md,2. Implement a function to check if a string is a palindrome,en,java-core,coding-trivial,1,DROP,Trivial LeetCode warmup; duplicate of musula.md Palindrome
+challenges.md,3. Write a method to find the nth Fibonacci number,en,java-core,coding-trivial,1,DROP,Purely academic recursion/loop puzzle
+challenges.md,4. Implement a function to find the maximum number in an array,en,java-core,coding-trivial,1,DROP,Trivial loop
+challenges.md,5. Write a program to check if a number is prime,en,java-core,coding-trivial,1,DROP,Trivial math puzzle
+challenges.md,6. Implement a function to find the factorial of a number,en,java-core,coding-trivial,1,DROP,Trivial loop/overflow trivia
+challenges.md,7. Write a method to check if two strings are anagrams,en,java-core,coding-algorithm,1,IMPROVE,"Can only be useful if framed around character encoding, Unicode normalization, and HashMap frequency vs sorting trade-offs"
+challenges.md,8. Implement a function to remove duplicates from a sorted array,en,java-core,coding-trivial,1,DROP,Standard array manipulation warmup
+challenges.md,9. Write a program to find the longest substring without repeating characters,en,java-core,coding-algorithm,2,KEEP,Useful sliding-window problem if used as optional live coding check
+challenges.md,10. Implement a function to reverse a linked list,en,java-core,coding-trivial,1,DROP,Classic memorized whiteboard puzzle
+challenges.md,11. Write a method to check if a binary tree is balanced,en,java-core,coding-algorithm,2,DROP,Rarely indicative of Java backend service engineering compared to indexing/B-Tree trade-offs
+challenges.md,12. Implement a function to find the intersection of two arrays,en,java-core,coding-trivial,1,MERGE,Duplicate of item 15 (common elements); better asked as Set complexity & memory trade-off (JAVA-COL-L1-01)
+challenges.md,13. Write a method to implement a stack using arrays,en,java-core,coding-trivial,1,IMPROVE,Replaced by bounded ArrayDeque undo-buffer scenario (JAVA-COL-L2-04)
+challenges.md,14. Implement a function to find the missing number in an array of integers,en,java-core,coding-trivial,1,DROP,Math trick puzzle (n*(n+1)/2)
+challenges.md,15. Write a program to find the common elements between two arrays,en,java-core,coding-trivial,1,MERGE,Duplicate of item 12
+challenges.md,16. Implement a function to find the longest common prefix among an array of strings,en,java-core,coding-trivial,1,DROP,Trivial string loop
+challenges.md,17. Write a method to merge two sorted arrays into a single sorted array,en,java-core,coding-algorithm,1,DROP,Basic two-pointer warmup
+challenges.md,18. Implement a function to find the median of two sorted arrays,en,java-core,coding-algorithm,3,DROP,Overly academic LeetCode Hard that rewards memorization over engineering judgment
+challenges.md,19. Write a method to check if a string contains only digits,en,java-core,coding-trivial,1,DROP,Trivial API recall
+challenges.md,20. Implement a function to find all permutations of a string,en,java-core,coding-algorithm,2,DROP,Combinatorial puzzle unrelated to production backend design
+nigeria.md,What is reflection in Spring Boot?,en,spring,definition,3,IMPROVE,Rewritten as proxy & self-invocation troubleshooting scenario (SPR-L3-05)
+nigeria.md,What is dependency injection?,en,spring,definition,2,IMPROVE,Merged with field vs constructor injection & circular dependency scenario (SPR-L2-02)
+nigeria.md,What is spring application context?,en,spring,definition,2,IMPROVE,Rewritten into startup wiring & singleton-prototype trap (SPR-L2-03)
+nigeria.md,Thread safety,en,java-core,definition,1,IMPROVE,Empty prompt; rewritten into shared counter concurrency scenario (JAVA-CONC-L1-01)
+nigeria.md,What's Data Type considered Thread safety?,en,java-core,definition,3,IMPROVE,"Rewritten into shared session cache trade-off comparing ConcurrentHashMap, synchronizedMap, immutable map (JAVA-CONC-L3-05)"
+nigeria.md,Stateless vs stateful,en,spring,definition,3,IMPROVE,Rewritten into singleton @Service mutable field data-leak bug (SPR-L3-04)
+nigeria.md,what is idempotent ? and how can you avoid it,en,microservices,definition-wrong-answer,3,IMPROVE,CRITICAL FIX: Old note wrongly asked how to 'avoid' idempotency and suggested disabling UI button; rewritten as double-charge payment retry scenario (API-L3-04)
+nigeria.md,"when I want to optimize my database, what are the things we should consider it?",en,databases,open-direct,3,IMPROVE,Rewritten into slow production query & EXPLAIN ANALYZE troubleshooting scenario
+nigeria.md,what is the time complexity before and after creating index on database?,en,databases,theory,2,IMPROVE,"Rewritten into index selectivity, B-Tree lookup vs write amplification scenario"
+nigeria.md,what is the types of indexes in database?,en,databases,definition-copy-paste-error,2,IMPROVE,Old note had copy-pasted answer from previous question; rewritten into B-Tree vs Hash vs Composite/Covering index scenario
+nigeria.md,what is ACID?,en,databases,definition,2,MERGE,Duplicate of musula.md 'What is ACID?'; rewritten into mid-transfer crash & concurrent isolation anomalies scenario
+nigeria.md,System Design for creating one endpoint that should call third party endpoint and 100% mobile notification guaranteed for successful transaction,en,system-design,system-design,4,KEEP,"Strong real-world scenario! Upgraded with Transactional Outbox, idempotency, FCM/APNs delivery limits (cannot guarantee 100% physical delivery without client pull/ack fallback)"
+workfall second interview.md,Run Length Encoding string challenge (wwwwaaadexxxxx),en,java-core,coding-algorithm,1,DROP,Basic string loop coding puzzle
+workfall second interview.md,What are object orinted concepts in Java?,en,java-core,definition-wrong-answer,1,IMPROVE,CRITICAL FIX: Old note wrongly defined abstraction as 'have default function implementation'; rewritten into extensible payment methods scenario (JAVA-OOP-L1-01)
+workfall second interview.md,What is immutable class in java?,en,java-core,definition,3,MERGE,Merged with benefits of immutability into Money HashMap key mutation bug (JAVA-OOP-L3-05)
+workfall second interview.md,What is the benefits of immutable class?,en,java-core,definition,3,IMPROVE,Rewritten into Money shared thread/HashMap key scenario with shallow-final List twist (JAVA-OOP-L3-05)
+workfall second interview.md,What are data structures you are familiar with in java?,en,java-core,definition,1,IMPROVE,Rewritten into unique page-view tracking with arrival order scenario (JAVA-COL-L1-01)
+workfall second interview.md,List VS ArrayList?,en,java-core,definition,1,MERGE,Merged into JAVA-COL-L1-01 interface-based programming
+workfall second interview.md,List VS LinkedList? and which one is faster in insert in a specific index?,en,java-core,direct-comparison,2,IMPROVE,Merged with musula.md ArrayList vs LinkedList misconception fix (JAVA-COL-L2-02)
+workfall second interview.md,Set VS List?,en,java-core,definition,1,MERGE,Merged into JAVA-COL-L1-01
+workfall second interview.md,"Imagine you have a List of Objects (name,age,etc...) How will you do Sort by age ?",en,java-core,practical,2,IMPROVE,Combined with Comparable vs Comparator into dynamic multi-field sorting + TreeSet equality trap (JAVA-COL-L2-03)
+workfall second interview.md,Comparable VS Comparator in java ?,en,java-core,direct-comparison,2,MERGE,Merged into JAVA-COL-L2-03
+workfall second interview.md,Type of exceptions in Java?,en,java-core,definition,2,IMPROVE,Rewritten into repository SQLException wrapping & @Transactional rollback twist (JAVA-EXC-L2-01)
+workfall second interview.md,What is category of exceptions in Java ?,en,java-core,definition,2,MERGE,Duplicate of Type of exceptions; merged into JAVA-EXC-L2-01
+workfall second interview.md,What are the Java 8 introduce?,en,java-core,trivia,2,IMPROVE,Dated phrasing; rewritten into modern Java Streams/Optional refactoring & when NOT to use streams + Java 17/21 features (JAVA-FP-L2-03)
+workfall second interview.md,What is functional Interfaces in Java?,en,java-core,definition,2,MERGE,Merged as twist probe & core KP in JAVA-FP-L2-03
+workfall second interview.md,What is the difference with Spring Framework and Spring Boot?,en,spring,direct-comparison,1,IMPROVE,Rewritten into migrating legacy XML Spring app to Spring Boot auto-configuration (SPR-L1-01)
+workfall second interview.md,What is Aspect oriented Programming ?,en,spring,definition,3,IMPROVE,Rewritten into @Transactional REQUIRES_NEW self-invocation proxy bug (SPR-L3-05)
+workfall second interview.md,Type of autowired in Spring Boot?,en,spring,definition,2,IMPROVE,Rewritten into field injection testability & circular dependency crash scenario (SPR-L2-02)
+workfall second interview.md,What is IOC container in Spring Boot?,en,spring,definition,2,MERGE,Merged into SPR-L2-03 container lifecycle scenario
+workfall second interview.md,Spring Bean Factory What is the rule?,en,spring,definition,2,MERGE,Merged into SPR-L2-03 BeanFactory vs ApplicationContext
+workfall second interview.md,Types of Spring Context,en,spring,outdated-trivia,2,DROP,Outdated focus on XmlWebApplicationContext and FileSystemXmlApplicationContext
+musula.md,what is the difference between monolithic architecture and microservices architecture ?,en,microservices,direct-comparison,2,IMPROVE,Rewritten into team/deployment bottleneck decision trade-off scenario
+musula.md,Pros of monolithic architecture over microservices architecture ?,en,microservices,trade-off,3,MERGE,Merged into modular monolith vs premature microservices architecture trade-off
+musula.md,What are the design patterns for microservices architecture ?,en,microservices,definition-wrong-answer,3,IMPROVE,"CRITICAL FIX: Old note confused Event Sourcing with Kafka messaging; split into Saga/Outbox, Circuit Breaker, and Event Sourcing scenarios"
+musula.md,Do you know design Patterns ?,en,engineering-principles,definition,2,IMPROVE,"Replaced textbook GoF catalog recitation with real refactoring scenarios (Strategy, Factory, Decorator, Observer)"
+musula.md,Explain One of design Patterns?,en,engineering-principles,experience,2,IMPROVE,Rewritten into practical design pattern trade-off & overuse check
+musula.md,Explain OOP principles?,en,java-core,definition,1,MERGE,Duplicate of workfall OOP concepts (JAVA-OOP-L1-01)
+musula.md,If you have an interface B and Class A also you need to implement them into class C?,en,java-core,practical,2,KEEP,Good diamond/conflict check; enriched with default method collision twist (JAVA-OOP-L2-03)
+musula.md,What is Polymorphism?,en,java-core,definition,2,MERGE,Merged into Shape.area() accidental overload bug (JAVA-OOP-L2-02)
+musula.md,Override vs overload,en,java-core,direct-comparison,2,IMPROVE,Rewritten into compile-time static dispatch vs runtime dynamic dispatch bug (JAVA-OOP-L2-02)
+musula.md,if you have a class A extends a class B how can you access the method in class B ?,en,java-core,trivia,2,IMPROVE,Upgraded into missing super.save() auditing bug & overridable call in constructor hazard (JAVA-OOP-L2-04)
+musula.md,What are SOLID principle? and explain them,en,engineering-principles,definition,2,IMPROVE,Rewritten into code-smell diagnosis scenario violating SRP/OCP/LSP/DIP
+musula.md,Different types of data structure ?,en,java-core,definition,1,MERGE,Duplicate of workfall data structures (JAVA-COL-L1-01)
+musula.md,your driving a car and there a lot of cars in front of you... one line tunnel... data structure?,en,java-core,scenario,2,IMPROVE,"Clarified misleading tunnel wording (one-way tunnel is FIFO Queue, not Deque unless enter/exit both ends); replaced with bounded 50-action Undo buffer Deque scenario (JAVA-COL-L2-04)"
+musula.md,FIFO vs LIFO and What is data structure for LIFO?,en,java-core,definition,1,MERGE,Merged into JAVA-COL-L2-04 (why ArrayDeque beats legacy Stack)
+musula.md,Array list vs Linked list ? and which one is better to add element in the middle of it.,en,java-core,wrong-answer,2,IMPROVE,CRITICAL FIX: Old answer claimed LinkedList middle insert is O(1) ignoring O(n) traversal and CPU cache locality (JAVA-COL-L2-02)
+musula.md,we have a linked list which is implementing list and what other interfaces in java,en,java-core,trivia,1,MERGE,Merged into JAVA-COL-L2-04
+musula.md,Hash Map explain how it's working?,en,java-core,wrong-answer,3,IMPROVE,"CRITICAL FIX: Old note said hash % size; fixed to hash spreading, (n-1)&hash, treeification threshold 8/64, and CPU slowdown scenario (JAVA-COL-L3-05)"
+musula.md,what is a string in Java? and why it's immutable ?,en,java-core,definition,3,IMPROVE,Merged with String Pool into loop += slowdown & == prod failure scenario (JAVA-OOP-L3-06)
+musula.md,"explain String Pool, what is the other kinds of pool?",en,java-core,definition,3,MERGE,Merged into JAVA-OOP-L3-06 (String pool) and DB connection pooling topic
+musula.md,How the memory model is working ?,en,java-core,wrong-answer,3,IMPROVE,CRITICAL FIX: Old answer confused JMM with Heap/Stack/PermGen (removed in Java 8); split into Metaspace scenario (JAVA-JVM-L3-03) and JMM visibility/volatile loop (JAVA-CONC-L3-04)
+musula.md,reference by type vs reference by value?,en,java-core,wrong-answer,3,IMPROVE,CRITICAL FIX: Old answer falsely claimed objects are pass-by-reference in Java; fixed in pass-by-value copy-of-reference code reading (JAVA-OOP-L3-07)
+musula.md,"primitive will store in the stack, however the object will be stored in the heap...",en,java-core,wrong-answer,1,IMPROVE,"CRITICAL FIX: Primitive fields inside objects live on the heap, only local primitives live in stack frames (JAVA-JVM-L1-01)"
+musula.md,is it possible to call garbage collection in Java? Is this a good practice ?,en,java-core,practical,2,IMPROVE,Rewritten into System.gc() post-batch p99 latency spike troubleshooting (JAVA-JVM-L2-02)
+musula.md,what kind of database you know?,en,databases,open-direct,1,DROP,Too vague; replaced by workload-driven data store selection
+musula.md,what is the difference between oracle and mongo database,en,databases,outdated-wrong-answer,2,IMPROVE,CRITICAL FIX: Old note claimed Oracle runs only on one server and MongoDB has no joins/transactions; rewritten into access-pattern & consistency trade-off
+musula.md,Oracle is vertically scalable while MongoDB is horizontally scalable,en,databases,outdated,2,MERGE,Merged into relational vs document scaling & sharding trade-offs
+musula.md,What is the relational database?,en,databases,definition,1,DROP,Too elementary textbook definition for professional Java backend roles
+musula.md,What kind of joins in SQL database? / What are the right join,en,databases,definition,1,IMPROVE,Rewritten into missing-rows report bug (INNER vs LEFT JOIN with WHERE filter trap)
+musula.md,And how can get count of the specific column values?,en,databases,practical,1,IMPROVE,Upgraded into GROUP BY / HAVING / COUNT(col) vs COUNT(*) NULL trap
+musula.md,What kind of relation between tables ?,en,databases,definition,1,IMPROVE,Rewritten into schema modeling & foreign-key indexing scenario
+musula.md,What is ACID?,en,databases,definition,2,IMPROVE,Rewritten into concurrent balance update & isolation anomaly troubleshooting
+musula.md,have you used multithreading in java ?,en,java-core,experience,2,IMPROVE,Rewritten into unbounded new Thread() per request OOM troubleshooting (JAVA-CONC-L2-03)
+musula.md,What a dead lock in java and how do you overcome of it?,en,java-core,wrong-answer,2,IMPROVE,CRITICAL FIX: Old note recommended Thread.yield() for deadlocks; rewritten into A->B / B->A transfer hang + jstack + lock ordering (JAVA-CONC-L2-02)
+musula.md,Do you know what starvation is in multithreading?,en,java-core,definition,2,MERGE,Merged as twist probe in JAVA-CONC-L2-02
+musula.md,in java extends Thread vs implements Runnable ?,en,java-core,direct-comparison,2,MERGE,Merged into ExecutorService & task separation scenario (JAVA-CONC-L2-03)
+musula.md,What is the content types of rest end points ?,en,microservices,trivia,2,IMPROVE,Rewritten into non-breaking API evolution & content negotiation for legacy mobile clients (API-L2-05)
+musula.md,List HTTP Methods ?,en,microservices,definition,1,IMPROVE,Rewritten into Order REST API design & safe automatic retries twist (API-L1-01)
+musula.md,What is the difference between put and patch?,en,microservices,direct-comparison,2,IMPROVE,Rewritten into mobile/web profile overwrite & ETag optimistic locking scenario (API-L2-02)
+musula.md,Http Status Codes?,en,microservices,definition,2,IMPROVE,Rewritten into 8 real API failure status mappings + HTTP 200 error anti-pattern twist (API-L2-03)
+musula.md,what are the essential components in spring boot?,en,spring,outdated,1,IMPROVE,Removed dated Spring Boot CLI focus; merged into SPR-L1-01
+musula.md,What kind of dependency injection introduced in spring boot?,en,spring,definition,2,MERGE,Duplicate of workfall/nigeria DI questions; merged into SPR-L2-02
+musula.md,@RequestMapping vs @GetMapping,en,spring,trivia,2,IMPROVE,Expanded into full REST controller validation & ProblemDetail error handling design (SPR-L2-06)
+musula.md,What are you using for unit testing?,en,spring,practical-outdated,2,IMPROVE,Updated deprecated @MockBean note and turned into 3-tier testing strategy with H2 vs Testcontainers twist (SPR-L2-07)
+musula.md,What is Test Driven Development?,en,engineering-principles,definition,2,IMPROVE,Rewritten into legacy payment fee calculation refactoring & testability trade-off
+musula.md,Palindrome,en,java-core,coding-trivial,1,DROP,Duplicate of challenges.md #2

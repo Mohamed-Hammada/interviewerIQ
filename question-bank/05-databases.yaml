@@ -1,0 +1,152 @@
+topic: databases
+questions:
+  - id: DB-SQL-L1-01
+    topic: databases
+    subtopic: sql-indexing
+    level: 1
+    type: code-reading
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: musula.md
+    en:
+      question: "Product asks for 'all customers and how many paid orders each placed this month (including 0)'. A developer writes: `SELECT c.id, COUNT(o.id) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id WHERE o.status = 'PAID' GROUP BY c.id`. Customers with 0 paid orders vanish! Why, and how do you fix it?"
+      scenario: "Missing zero-order customers in a monthly retention SQL report."
+    ar:
+      question: "طُلب تقرير يعرض 'كل العملاء وعدد طلباتهم المدفوعة هذا الشهر بما فيهم من لديه 0'. كتب المطور `LEFT JOIN orders o ... WHERE o.status = 'PAID'` فاختفى كل العملاء الذين ليس لديهم طلبات! لماذا حدث ذلك وكيف تصلح الاستعلام؟"
+      scenario: "اختفاء السجلات الصفرية من تقرير SQL."
+    knowledge_points:
+      - {id: kp-left-join-where, text: "Filtering right-table column in WHERE eliminates NULL-extended rows, turning LEFT JOIN into INNER JOIN"}
+      - {id: kp-count-col-vs-star, text: "Move predicate `AND o.status = 'PAID'` into ON clause and use COUNT(o.id) (not COUNT(*))"}
+    strong_indicators:
+      - "Moves `o.status = 'PAID'` to the `ON` predicate AND explains why `COUNT(o.id)` returns `0` whereas `COUNT(*)` would wrongly return `1` for unmatched rows"
+    weak_indicators:
+      - "Switches to `RIGHT JOIN` or uses `COUNT(*)` returning 1 order for customers with 0 orders"
+    twist_probe:
+      en: "Now filter the result to show ONLY customers with more than 5 paid orders. Does that condition go in `WHERE` or `HAVING`, and in what logical order does SQL evaluate clauses?"
+      ar: "الآن نريد عرض العملاء الذين لديهم أكثر من 5 طلبات مدفوعة فقط. هل نضع الشرط في `WHERE` أم `HAVING`، وما الترتيب المنطقي لتنفيذ أجزاء استعلام SQL؟"
+    links:
+      easier: []
+      harder: [DB-SQL-L2-02, DB-SQL-L4-04]
+    evaluation_criteria:
+      - "Uses `HAVING COUNT(o.id) > 5` and orders `FROM/JOIN -> WHERE -> GROUP BY -> HAVING -> SELECT -> ORDER BY`"
+
+  - id: DB-SQL-L2-02
+    topic: databases
+    subtopic: sql-indexing
+    level: 2
+    type: trade-off
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: musula.md
+    en:
+      question: "A team debates storing two workloads: (1) wallet transfers & ledger balances, and (2) polymorphic device telemetry payloads with flexible vendor attributes queried by `device_id + timestamp`. Challenge old slogans like 'SQL cannot scale horizontally and NoSQL has no transactions', and pick the right data models."
+      scenario: "Selecting storage engines by access pattern and consistency invariants."
+    ar:
+      question: "يناقش الفريق تخزين حملين: (1) أرصدة محافظ وتحويلات مالية، و(2) بيانات قياس أجهزة IoT متغيرة الحقول تُستعلم بـ `device_id + timestamp`. فكّك الشعارات القديمة حول SQL و NoSQL واختر النموذج الأنسب لكل حمل."
+      scenario: "اختيار قاعدة البيانات بناءً على نمط الوصول ومتطلبات الاتساق."
+    knowledge_points:
+      - {id: kp-access-pattern-fit, text: "Relational ACID + strict constraints fit ledgers; JSONB / wide-column / time-series or document store fits high-ingest telemetry"}
+      - {id: kp-modern-db-reality, text: "PostgreSQL supports JSONB & partitioning; MongoDB supports multi-document ACID but with higher lock/wiredtiger overhead"}
+    strong_indicators:
+      - "Evaluates write amplification, strict relational constraints/isolation for money, and PostgreSQL `JSONB` + time partitioning vs dedicated document/time-series DB"
+    weak_indicators:
+      - "Repeats outdated claims that 'RDBMS only scales vertically on one server' or 'MongoDB has zero transactions'"
+    twist_probe:
+      en: "If you keep device telemetry inside PostgreSQL `JSONB` initially to reduce operational overhead, at what concrete metrics/symptoms would you split it out?"
+      ar: "إذا بدأت بتخزين بيانات القياس في عمود `JSONB` داخل PostgreSQL لتقليل تعقيد التشغيل، ما المؤشرات العملية التي تدفعك لفصلها لاحقاً؟"
+    links:
+      easier: [DB-SQL-L1-01]
+      harder: [DB-TX-L3-03]
+    evaluation_criteria:
+      - "Names WAL bloat, VACUUM lag, IOPS contention impacting ledger transactions, and retention drop cost"
+
+  - id: DB-TX-L3-03
+    topic: databases
+    subtopic: transactions-locks
+    level: 3
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: nigeria.md
+    en:
+      question: "Under default `READ COMMITTED` isolation in PostgreSQL, two concurrent requests run: `SELECT balance FROM wallets WHERE id=1` (sees 100), validate `balance >= 80` in Java, and execute `UPDATE wallets SET balance = 20 WHERE id=1`. Both succeed and 160 is withdrawn from a 100 balance! Why didn't ACID prevent this, and list three valid fixes."
+      scenario: "Classic lost-update / double-spend bug under default Read Committed isolation."
+    ar:
+      question: "تحت مستوى العزل الافتراضي `READ COMMITTED` في PostgreSQL، قرأ طلبان متزامنان الرصيد `100` في Java، وتحققا أن `balance >= 80`، ثم نفذا `UPDATE wallets SET balance = 20`. نجح الاثنان وسُحب 160 من رصيد 100! لماذا لم يمنع العزل الافتراضي ذلك، وما الحلول الثلاثة الصحيحة؟"
+      scenario: "ثغرة سحب مزدوج بسبب Lost Update تحت Read Committed."
+    knowledge_points:
+      - {id: kp-read-committed-anomaly, text: "READ COMMITTED allows non-repeatable reads & lost updates across read-then-write in application memory"}
+      - {id: kp-atomic-fixes, text: "Fix 1: Atomic conditional SQL `UPDATE wallets SET balance = balance - 80 WHERE id=1 AND balance >= 80`; Fix 2: Pessimistic `SELECT ... FOR UPDATE`; Fix 3: Optimistic `@Version` or `REPEATABLE READ`/`SERIALIZABLE` with retry"}
+    strong_indicators:
+      - "Explains MVCC snapshot per statement in Read Committed and compares atomic conditional `UPDATE` vs `SELECT FOR UPDATE` vs optimistic `version` under high vs low contention"
+    weak_indicators:
+      - "Says 'PostgreSQL transactions are ACID so this cannot happen' or synchronizes in Java on one pod"
+    twist_probe:
+      en: "You switch the transaction to PostgreSQL `REPEATABLE READ` without changing the SQL. When both transactions commit simultaneously, what happens to the second one?"
+      ar: "رفعت مستوى العزل في PostgreSQL إلى `REPEATABLE READ` دون تغيير الكود. عندما يحاول الطلبان عمل Commit معاً، ماذا يحدث للطلب الثاني؟"
+    links:
+      easier: [DB-SQL-L2-02]
+      harder: [DB-SQL-L4-04, DB-RED-L3-05]
+    evaluation_criteria:
+      - "Knows PostgreSQL `REPEATABLE READ` uses Snapshot Isolation first-committer-wins and aborts the second transaction with `SQLSTATE 40001` (`could not serialize access due to concurrent update`), requiring caller retry"
+
+  - id: DB-SQL-L4-04
+    topic: databases
+    subtopic: sql-indexing
+    level: 4
+    type: troubleshooting
+    roles: [senior, lead, architect]
+    status: draft
+    source: nigeria.md
+    en:
+      question: "Table `transactions` has 80M rows and an index on `(merchant_id, created_at)`. Query A (`WHERE created_at >= now() - interval '1 hour'`) and Query B (`WHERE LOWER(merchant_code) = 'acme'`) both do full sequential scans taking 19 seconds. Explain why the existing index fails Query A & B and design optimal indexes."
+      scenario: "Slow query outage on an 80-million-row financial table."
+    ar:
+      question: "جدول `transactions` به 80 مليون سجل وفهرس مركب على `(merchant_id, created_at)`. الاستعلام A (`WHERE created_at >= ...` بدون merchant_id) والاستعلام B (`WHERE LOWER(merchant_code) = 'acme'`) يقومان بمسح كامل Sequential Scan يستغرق 19 ثانية. اشرح سبب فشل الفهرس وصمم الفهارس الصحيحة."
+      scenario: "تباطؤ حاد في جدول معاملات ضخم رغم وجود فهارس."
+    knowledge_points:
+      - {id: kp-leftmost-prefix, text: "Composite B-Tree index (merchant_id, created_at) is ordered by merchant_id first; querying only trailing column created_at cannot seek efficiently"}
+      - {id: kp-functional-sargable, text: "Wrapping column in LOWER(col) breaks plain B-Tree index unless a functional index ON (LOWER(merchant_code)) or CITEXT is created"}
+      - {id: kp-explain-analyze, text: "Verify via EXPLAIN (ANALYZE, BUFFERS) checking Index Scan vs Seq Scan, rows removed, and write-overhead trade-off"}
+    strong_indicators:
+      - "Explains B-Tree leftmost-prefix ordering, non-SARGable function calls (`LOWER`), covering indexes (`INCLUDE`), and verifies with `EXPLAIN (ANALYZE, BUFFERS)`"
+    weak_indicators:
+      - "Adds separate single-column indexes on every column without considering write amplification or index bloat"
+    twist_probe:
+      en: "You add an index on `status` (`PENDING`, `COMPLETED`, `FAILED`) where 99.8% of rows are `COMPLETED`. You query `WHERE status = 'PENDING'`. Why is a plain index bloated here, and what PostgreSQL index feature makes it 500x smaller?"
+      ar: "أضفت فهرساً على العمود `status` حيث 99.8% من السجلات `COMPLETED`، والاستعلام يبحث دائماً عن `WHERE status = 'PENDING'`. أي ميزة فهرسة في PostgreSQL تجعل الفهرس أصغر بـ 500 مرة وأسرع؟"
+    links:
+      easier: [DB-TX-L3-03]
+      harder: [DB-RED-L3-05]
+    evaluation_criteria:
+      - "Uses a **Partial Index**: `CREATE INDEX idx_tx_pending ON transactions(created_at) WHERE status = 'PENDING'`"
+
+  - id: DB-RED-L3-05
+    topic: databases
+    subtopic: scaling-redis
+    level: 3
+    type: failure-mode
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "A hot homepage catalog key in Redis (15,000 req/s) expires at 12:00:00, and simultaneously 4,000 pods/threads miss Redis and hammer PostgreSQL with heavy joins, taking the DB down. Name this failure mode and compare three defenses— plus how you keep Cache-Aside consistent on product price updates."
+      scenario: "Cache stampede (thundering herd) crashing primary RDBMS."
+    ar:
+      question: "انتهت صلاحية مفتاح ساخن في Redis (يُطلب 15,000 مرة/ثانية) عند الساعة 12:00:00 تماماً، فاندفع 4,000 طلب في نفس اللحظة نحو PostgreSQL وأسقطوا قاعدة البيانات. ما اسم هذا العطل وقارن بين 3 طرق لمنعه، وكيف تحافظ على اتساق السعر عند التحديث؟"
+      scenario: "انهيار قاعدة البيانات بسبب Cache Stampede عند انتهاء صلاحية المفتاح."
+    knowledge_points:
+      - {id: kp-stampede-defense, text: "Single-flight / per-key lock coalescing, probabilistic early refresh / background refresh-ahead, and TTL jitter"}
+      - {id: kp-cache-invalidation, text: "Update DB first then DELETE cache key (after commit / via CDC), never update cache before DB commit"}
+    strong_indicators:
+      - "Combines single-flight request coalescing + background logical-expiry refresh + jittered TTLs, and deletes Redis key *after* DB transaction commits"
+    weak_indicators:
+      - "Sets `TTL = infinite` with dual-write `redis.set()` before `db.save()`, risking permanent stale prices on DB rollback"
+    twist_probe:
+      en: "An attacker sends millions of requests for random non-existent product IDs (`GET /products/-992831`). Every request misses Redis and queries PostgreSQL! How do you stop Cache Penetration without filling Redis RAM with junk?"
+      ar: "يرسل مهاجم ملايين الطلبات لمعرفات منتجات عشوائية غير موجودة أصلاً، فتعبر كلها Redis وتضرب PostgreSQL! كيف تمنع Cache Penetration دون ملء ذاكرة Redis بمفاتيح وهمية؟"
+    links:
+      easier: [DB-TX-L3-03]
+      harder: []
+    evaluation_criteria:
+      - "Combines strict input validation + **Bloom Filter** / Cuckoo Filter + very short-TTL negative caching"

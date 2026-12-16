@@ -1,0 +1,91 @@
+topic: engineering-principles
+questions:
+  - id: ENG-SOL-L2-01
+    topic: engineering-principles
+    subtopic: solid-patterns
+    level: 2
+    type: code-reading
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: musula.md
+    en:
+      question: "`InvoiceService` calculates tax with an 8-branch `switch(country)`, formats HTML emails, opens an SMTP socket directly, and saves to MySQL via `new MysqlInvoiceDao()`. Which SOLID principles hurt you tomorrow when adding Saudi e-invoicing (ZATCA) and unit tests?"
+      scenario: "Refactoring a rigid 900-line God class."
+    ar:
+      question: "يقوم `InvoiceService` بحساب الضريبة عبر `switch(country)` من 8 فروع، ويبني رسائل HTML، ويفتح اتصال SMTP مباشرة، ويحفظ في MySQL عبر `new MysqlInvoiceDao()`. ما مبادئ SOLID المكسورة هنا وكيف تعيق إضافة الفوترة الإلكترونية واختبار الوحدة؟"
+      scenario: "إعادة هيكلة صف متضخم صعب الاختبار."
+    knowledge_points:
+      - {id: kp-srp-ocp, text: "SRP (4 reasons to change) and OCP (country tax switch replaced by TaxPolicy strategy)"}
+      - {id: kp-dip, text: "DIP: depend on InvoiceRepository & NotificationPort abstractions injected via constructor"}
+    strong_indicators:
+      - "Maps concrete pain points (untestability, merge conflicts, risky tax edits) to SRP, OCP, and DIP without over-engineering"
+    weak_indicators:
+      - "Recites the 5 letters of SOLID from memory without identifying flaws in `InvoiceService`"
+    twist_probe:
+      en: "A developer creates an interface `FooService` and `FooServiceImpl` for every single class in the codebase 'for SOLID DIP', even when there is only one implementation and no external boundary. Push back or approve?"
+      ar: "أنشأ مطور واجهة `*Service` وصف `*ServiceImpl` لكل صف داخلي في المشروع بحجة تطبيق DIP حتى مع وجود تنفيذ واحد فقط بدون حدود خارجية. هل توافق أم تعترض ولماذا؟"
+    links:
+      easier: []
+      harder: [ENG-SOL-L3-02, ENG-ARC-L4-03]
+    evaluation_criteria:
+      - "Balances DIP at architectural boundaries/seams with YAGNI/KISS (rejecting Ceremony `Impl` interfaces)"
+
+  - id: ENG-SOL-L3-02
+    topic: engineering-principles
+    subtopic: solid-patterns
+    level: 3
+    type: scenario
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: musula.md
+    en:
+      question: "`ReadOnlyFileStorage` extends `FileStorage` and throws `UnsupportedOperationException` inside `deleteFile()` and `writeFile()`. Callers expecting `FileStorage` crash in production. Which principle is violated and how do you remodel the hierarchy?"
+      scenario: "Runtime `UnsupportedOperationException` crashes after plugging in an archival storage adapter."
+    ar:
+      question: "الصف `ReadOnlyFileStorage` يرث من `FileStorage` ويرمي `UnsupportedOperationException` داخل `deleteFile()` و`writeFile()`، مما سبب انهيار المستدعين في الإنتاج. أي مبدأ تم انتهاكه وكيف تعيد تصميم العقود؟"
+      scenario: "انهيار وقت التشغيل بعد ربط مخزن أرشيف للقراءة فقط."
+    knowledge_points:
+      - {id: kp-lsp, text: "Liskov Substitution Principle: subtypes must honor base behavioral contract without surprise exceptions"}
+      - {id: kp-isp, text: "Interface Segregation: split ReadableStorage and WritableStorage contracts"}
+    strong_indicators:
+      - "Connects LSP behavioral subtyping to ISP contract splitting (`BlobReader` vs `BlobWriter`)"
+    weak_indicators:
+      - "Suggests adding `if (storage instanceof ReadOnlyFileStorage)` checks in every caller"
+    twist_probe:
+      en: "Point out one famous LSP/ISP compromise inside the standard Java Collections library itself and how modern code works around it."
+      ar: "اذكر مثالاً شهيراً داخل مكتبة Java Collections القياسية نفسها يكسر هذا المبدأ عملياً وكيف نتعامل معه."
+    links:
+      easier: [ENG-SOL-L2-01]
+      harder: [ENG-ARC-L4-03]
+    evaluation_criteria:
+      - "Cites `List.of(...).add(...)` / `Collections.unmodifiableList` throwing `UnsupportedOperationException` on `List` mutation methods"
+
+  - id: ENG-ARC-L4-03
+    topic: engineering-principles
+    subtopic: architecture-ddd
+    level: 4
+    type: trade-off
+    roles: [senior, lead, architect]
+    status: draft
+    source: musula.md
+    en:
+      question: "Your team is starting two services: (1) a simple internal Admin CRUD lookup tool, and (2) a core Loan Underwriting engine with complex regulatory invariants and 4 external credit bureaus. Would you apply full Hexagonal / Clean Architecture + DDD Tactical Patterns to both?"
+      scenario: "Choosing architecture ceremony vs domain complexity."
+    ar:
+      question: "يبني فريقك خدمتين: (1) أداة داخلية بسيطة لإدارة جداول مرجعية CRUD، و(2) محرك ائتمان وتمويل معقد بقواعد تنظيمية و4 جهات استعلام خارجية. هل تطبق Clean/Hexagonal Architecture و DDD الكامل على الخدمتين معاً؟"
+      scenario: "موازنة التعقيد المعماري مع تعقيد منطق الأعمال."
+    knowledge_points:
+      - {id: kp-ddd-fit, text: "Rich Domain Model + Hexagonal Ports/Adapters pay off in invariant-heavy Loan Underwriting"}
+      - {id: kp-yagni-crud, text: "Simple layered / vertical-slice transaction script avoids 4-layer mapping bloat on simple CRUD"}
+    strong_indicators:
+      - "Adapts architecture to domain complexity: rich aggregates & ports/adapters for Underwriting, lean vertical slice for Admin CRUD"
+    weak_indicators:
+      - "Mandates 5 mapping layers (ControllerDTO -> Command -> Domain -> JpaEntity -> ResponseDTO) for every trivial CRUD table"
+    twist_probe:
+      en: "In the Loan Underwriting Aggregate, why shouldn't `LoanAggregate` hold direct JPA `@OneToMany` references to 50,000 historical `RepaymentAudit` rows or another `CustomerAggregate`?"
+      ar: "في نموذج DDD لمحرك التمويل، لماذا لا يجب أن يحتفظ `LoanAggregate` بعلاقة JPA مباشرة مع 50,000 سجل تدقيق أو بكائن `CustomerAggregate` كامل بداخله؟"
+    links:
+      easier: [ENG-SOL-L3-02]
+      harder: []
+    evaluation_criteria:
+      - "Defines Aggregate boundaries as transactional consistency boundaries, referencing other aggregates by ID only"

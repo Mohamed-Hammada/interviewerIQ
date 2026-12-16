@@ -1,0 +1,203 @@
+topic: leadership-design
+questions:
+  - id: SD-PAY-L4-01
+    topic: system-design
+    subtopic: scalability-payments
+    level: 4
+    type: scenario
+    roles: [senior, lead, architect]
+    status: draft
+    source: nigeria.md
+    en:
+      question: "Design a Payment Execution & Customer Notification platform: mobile calls `POST /payments`, you execute against a third-party banking switch (p99 = 4s, occasional timeouts), update a double-entry wallet ledger, and stakeholders ask for '100% guaranteed mobile notification' for every successful payment at 2,500 TPS peak."
+      scenario: "End-to-end payment ledger + high-reliability notification architecture."
+    ar:
+      question: "صمم منصة تنفيذ مدفوعات وإشعارات عند ذروة 2,500 معاملة/ثانية: يستدعي الجوال `POST /payments`، وتخاطب محولاً بنكياً خارجياً (زمنه يصل لـ 4 ثوانٍ وقد ينتهي بـ Timeout)، وتحدّث دفتر أستاذ مزدوج القيد، وتطلب الإدارة 'ضمان وصول إشعار الجوال 100%' لكل عملية ناجحة."
+      scenario: "تصميم نظام مدفوعات ودفتر أستاذ وإشعارات موثوقة."
+    knowledge_points:
+      - {id: kp-idempotent-state-machine, text: "Idempotency key + explicit payment state machine (INITIATED -> AUTHORIZED/UNKNOWN_TIMEOUT -> CAPTURED/RECONCILED) without holding DB locks across external HTTP"}
+      - {id: kp-double-entry-outbox, text: "Immutable double-entry ledger (debit/credit sum = 0) + Transactional Outbox publishing PaymentSucceeded to Kafka/SQS"}
+      - {id: kp-push-reality, text: "Challenge '100% push guarantee': FCM/APNs are best-effort (offline phone/revoked token); combine retryable push + SMS fallback + persistent in-app Notification Inbox polled/synced by client"}
+    strong_indicators:
+      - "Never holds DB transaction across the 4s bank call, models `UNKNOWN` timeout state with status-inquiry/reconciliation, writes ledger + Outbox atomically, and pushes back honestly on '100% FCM push' by adding a persistent pull inbox + multi-channel fallback"
+    weak_indicators:
+      - "Wraps the 4-second third-party HTTP call + FCM push inside one synchronous `@Transactional` method"
+    twist_probe:
+      en: "One celebrity merchant account receives 1,800 payments/sec into the SAME merchant wallet row, creating massive row-lock contention on `merchant_wallet`. How do you scale hot-wallet credits without losing double-entry accuracy?"
+      ar: "يتلقى حساب تاجر ضخم 1,800 عملية دفع في الثانية على نفس سجل المحفظة، مما يخلق تزاحم أقفال شديداً على صف التاجر. كيف توسّع الإيداع في المحافظ الساخنة دون التضحية بدقة القيد المزدوج؟"
+    links:
+      easier: []
+      harder: [SD-PAY-L5-02]
+    evaluation_criteria:
+      - "Uses sub-wallets / sharded ledger buckets (`merchant_id + shard_0..31`) or append-only credit journal micro-batched into settlement snapshots"
+
+  - id: SD-PAY-L5-02
+    topic: system-design
+    subtopic: scalability-payments
+    level: 5
+    type: trade-off
+    roles: [lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "Design a distributed API Rate Limiter protecting 40 microservices across 3 AWS Availability Zones at 150,000 RPS: compare Token Bucket vs Sliding Window, local in-JVM vs centralized Redis Lua, and decide whether the limiter fails-open or fails-closed when Redis has a 2-second network partition."
+      scenario: "Platform-wide multi-AZ traffic governance and failure-mode trade-offs."
+    ar:
+      question: "صمم محدد معدل طلبات موزع (Distributed Rate Limiter) يحمي 40 خدمة عبر 3 مناطق توافر بسرعة 150,000 طلب/ثانية: قارن بين Token Bucket و Sliding Window، والتخزين المحلي مقابل Redis Lua، وهل يفتح المسار (Fail-Open) أم يغلقه (Fail-Closed) عند انقطاع Redis لثانيتين؟"
+      scenario: "حوكمة الزيارات الموزعة وقرارات الفشل على مستوى المنصة."
+    knowledge_points:
+      - {id: kp-algo-atomic, text: "Token Bucket allows controlled bursts; atomic Redis Lua script / Redis Cell avoids read-increment race conditions"}
+      - {id: kp-hybrid-quota, text: "Hybrid local token lease / async batch sync cuts cross-AZ Redis RTTs & hot-key saturation"}
+      - {id: kp-fail-open-closed, text: "Fail-open with local fallback quota for general APIs to prevent total outage; fail-closed/strict local cap for OTP/login brute-force endpoints"}
+    strong_indicators:
+      - "Quantifies 150k RPS Redis network/single-thread budget, proposes local quota batching + Redis Cluster hash-tags, and differentiates fail-open (checkout browse) vs fail-closed/local-cap (login/OTP security)"
+    weak_indicators:
+      - "Does `GET` then `INCR` then `EXPIRE` in 3 non-atomic Redis round-trips from Java on every request"
+    twist_probe:
+      en: "Traffic grows 10x in one quarter. Walk through how you run capacity planning and identify which layer (ALB, API Gateway, JVM pools, Redis, PostgreSQL IOPS/connections, Kafka partitions) breaks FIRST."
+      ar: "تضاعفت الزيارات 10 مرات خلال ربع سنة. كيف تجري تخطيط السعة (Capacity Planning) وتحدد أي طبقة ستنكسر أولاً بالدليل والقياس؟"
+    links:
+      easier: [SD-PAY-L4-01]
+      harder: []
+    evaluation_criteria:
+      - "Runs load/soak tests with realistic data shapes, tracks Little's Law ($L = \\lambda W$) against stateful bottlenecks (DB connections/locks/WAL IOPS first) before stateless pods"
+
+  - id: LEAD-MNT-L4-01
+    topic: leadership
+    subtopic: mentoring-delivery
+    level: 4
+    type: experience
+    roles: [senior, lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "Product demands launching a regulatory wallet feature in 3 weeks for a Central Bank deadline, while your two strongest seniors are deadlocked arguing over rewriting the module as event-sourced microservices vs shipping inside the existing modular monolith. Walk through how you resolve the conflict, manage technical debt, and hit the date safely."
+      scenario: "Technical conflict resolution + deadline vs quality trade-off."
+    ar:
+      question: "تطالب الإدارة بإطلاق ميزة تنظيمية للمحفظة خلال 3 أسابيع لموعد إلزامي، بينما دخل أقوى مهندسين في الفريق في خلاف حاد بين إعادة كتابتها بخدمات مصغرة Event-Sourced أو بنائها داخل الـ Modular Monolith الحالي. كيف تحسم الخلاف وتدير الدين التقني وتلتزم بالموعد بأمان؟"
+      scenario: "حسم خلاف معماري وموازنة جودة النظام مع موعد تسليم إلزامي."
+    knowledge_points:
+      - {id: kp-disagree-commit-adr, text: "Timebox debate with a written 1-page ADR comparing risk/blast-radius against the 3-week constraint; enforce Disagree & Commit"}
+      - {id: kp-deliberate-debt, text: "Cut scope/ceremony (not financial correctness, security, or idempotency!), isolate module seam inside monolith, and schedule tracked debt payback"}
+    strong_indicators:
+      - "De-risks the 3-week regulatory date by keeping clean package/port seams inside the monolith, refuses to compromise money safety/idempotency/observability, writes a concise ADR so both seniors feel heard, and books concrete post-launch follow-up"
+    weak_indicators:
+      - "Approves a 3-week greenfield Event-Sourcing rewrite under a hard regulatory deadline, OR tells developers to 'skip tests and error handling to move fast'"
+    twist_probe:
+      en: "A mid-level developer on your team repeatedly opens PRs with N+1 queries and missing transaction boundaries even after two PR review comments. How do you handle the third occurrence?"
+      ar: "مطور متوسط في فريقك يكرر نفس أخطاء N+1 وحدود المعاملات في طلبات السحب PR للمرة الثالثة رغم كتابة ملاحظات سابقة. كيف تتعامل معه هندسياً وإنسانياً؟"
+    links:
+      easier: []
+      harder: [LEAD-INC-L4-02]
+    evaluation_criteria:
+      - "Moves from async PR nitpicks to 1:1 pair-debugging to verify root mental model, plus automated guardrails (DatasourceProxy query-count assertion in tests / ArchUnit rules)"
+
+  - id: LEAD-INC-L4-02
+    topic: leadership
+    subtopic: incident-sim
+    level: 4
+    type: staged-incident
+    roles: [senior, lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "STAGED PRODUCTION INCIDENT: At 14:05 UTC, PagerDuty pages you: `Checkout 5xx error rate jumped to 38% and p99 latency > 10s`. Walk me through what you check first, how you communicate with stakeholders, and react as each telemetry clue is revealed."
+      scenario: "Live staged production outage simulation — reveal clues step-by-step."
+    ar:
+      question: "محاكاة حادثة إنتاج متدرجة: الساعة 14:05 وصل تنبيه عاجل: `ارتفاع أخطاء 5xx في الدفع إلى 38% وتجاوز زمن الاستجابة 10 ثوانٍ`. اشرح ماذا تفحص أولاً، وكيف تدير التواصل، وتفاعل مع كل دليل نكشفه تدريجياً."
+      scenario: "محاكاة حية متدرجة لعطل في الإنتاج — اكشف الأدلة خطوة بخطوة."
+    knowledge_points:
+      - {id: kp-triage-mitigate-first, text: "Check recent deploys/config changes first; prioritize customer mitigation (rollback/feature-flag) before deep root-cause archaeology"}
+      - {id: kp-pool-starvation-diagnosis, text: "Correlate HikariCP pending threads -> long open @Transactional holding connection during slow external Fraud HTTP call"}
+      - {id: kp-blameless-postmortem, text: "Run structured incident command + blameless postmortem with systemic action items"}
+    strong_indicators:
+      - "Asks immediately about recent deployments/traffic shifts, checks golden signals & HikariCP metrics, spots external HTTP inside `@Transactional` starving all 30 DB connections, rolls back/flips flag first, then fixes transaction scope"
+    weak_indicators:
+      - "Restarts PostgreSQL randomly or spends 45 minutes reading code before mitigating active 38% customer failure"
+    twist_probe:
+      en: "After rolling back `v2.14.0`, 5xx drops to 0%, but 1,400 orders created during the 18-minute incident sit in `PAYMENT_AUTHORIZED` without shipment events. How do you safely close out the incident?"
+      ar: "بعد التراجع عن الإصدار انخفضت الأخطاء إلى 0%، لكن تبين وجود 1,400 طلب عالق في حالة `PAYMENT_AUTHORIZED` دون أوامر شحن. كيف تغلق الحادثة بأمان؟"
+    scenario_steps:
+      - step: 1
+        title_en: "Clue 1 — Alert & Deployment Timeline"
+        title_ar: "الدليل 1 — التنبيه وسجل النشر"
+        clue_en: "13:58 UTC: `checkout-service:v2.14.0` deployed (added synchronous FraudScore HTTP check). 14:05 UTC: HTTP 503/504 hits 38%. Pod CPU is only 14% and Memory is 48%."
+        clue_ar: "13:58 تم نشر الإصدار `v2.14.0` (أضاف فحص احتيال HTTP متزامن). 14:05 وصلت الأخطاء 38% بينما استهلاك CPU في الحاويات 14% فقط والذاكرة 48%."
+        expected_inquiry_en: "Candidate should note low CPU = waiting/blocking bottleneck, tie timeline to v2.14.0, prepare rollback/flag, and ask for thread pool & HikariCP / downstream latency metrics."
+      - step: 2
+        title_en: "Clue 2 — Grafana HikariCP & HTTP Client Metrics"
+        title_ar: "الدليل 2 — مقاييس HikariCP والعميل الخارجي"
+        clue_en: "`hikaricp_connections_active = 30/30`, `hikaricp_connections_pending = 170`, `SQLTransientConnectionException: Connection is not available, request timed out after 3000ms`. PostgreSQL CPU is 8%! `fraud-api` p95 latency is 2.8s."
+        clue_ar: "اتصالات HikariCP النشطة `30/30` والمنتظرة `170` مع أخطاء انتهاء مهلة طلب اتصال، بينما معالج PostgreSQL عند 8% فقط! وزمن استجابة `fraud-api` وصل إلى 2.8 ثانية."
+        expected_inquiry_en: "DB itself is idle, yet all 30 connections are checked out and held! Ask for thread dump or code diff of v2.14.0 around @Transactional."
+      - step: 3
+        title_en: "Clue 3 — v2.14.0 Diff & Thread Dump"
+        title_ar: "الدليل 3 — تعديل الكود و Thread Dump"
+        clue_en: "In `CheckoutService.placeOrder()` (annotated `@Transactional`), `fraudClient.score(order)` was inserted right after `orderRepo.save(order)`. 30 threads sit in `SocketInputStream.socketRead0` holding open JDBC transactions."
+        clue_ar: "داخل الدالة `placeOrder()` المعلمة بـ `@Transactional`، وُضع استدعاء `fraudClient.score(order)` بعد حفظ الطلب مباشرة، فاحتجزت 30 خيطاً جميع اتصالات قاعدة البيانات أثناء انتظار الشبكة."
+        expected_inquiry_en: "Immediate mitigation: rollback v2.14.0 (or disable fraud-check feature flag). Permanent fix: move remote HTTP call outside @Transactional + strict timeout/circuit-breaker."
+    links:
+      easier: [OBS-MET-L3-01]
+      harder: []
+    evaluation_criteria:
+      - "Runs idempotent reconciliation script matching stuck `PAYMENT_AUTHORIZED` orders against payment capture logs and re-emitting shipment commands, followed by blameless postmortem"
+
+  - id: BIZ-DOM-L3-01
+    topic: business-domain
+    subtopic: project-ownership
+    level: 3
+    type: experience
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "Pick the most business-critical system you built recently. Walk me from the customer action to final settlement/persistence, point out where money or business integrity can drift if a network call fails mid-way, and tell me which exact component YOU authored personally ('I', not 'we')."
+      scenario: "Deep business-domain & personal contribution verification probe."
+    ar:
+      question: "اختر أهم نظام عملت عليه مؤخراً. اشرح رحلة العملية التجارية من ضغطة العميل حتى التسوية النهائية، وحدد أين يمكن أن يختل اتساق البيانات أو الأموال عند انقطاع الشبكة في المنتصف، وما الجزء الذي كتبته أنت شخصياً ('أنا' وليس 'نحن')."
+      scenario: "فحص عمق فهم مجال العمل والتحقق من المساهمة الشخصية الفعلية."
+    knowledge_points:
+      - {id: kp-e2e-invariants, text: "Articulates real business invariants, state transitions, and failure/reconciliation paths"}
+      - {id: kp-personal-ownership, text: "Separates personal design/debugging work ('I') from team context ('we') consistently with technical answers"}
+    strong_indicators:
+      - "Draws concrete entity state transitions, explains how edge-case mismatches are reconciled, and recalls specific production bugs/trade-offs they owned"
+    weak_indicators:
+      - "Speaks only in vague 'we used microservices and Kafka' buzzwords and cannot explain what happens when an external partner times out"
+    twist_probe:
+      en: "If finance reports tomorrow morning that 12 transactions show `SUCCESS` on the partner bank file but `FAILED` in your database, walk through how that happened and how you correct it without corrupting audit history."
+      ar: "أبلغت الإدارة المالية صباحاً عن 12 معاملة ناجحة في ملف البنك الشريك لكنها مسجلة `FAILED` في قاعدتكم. كيف أمكن حدوث ذلك وكيف تعالجها محاسبياً دون تشويه سجل التدقيق؟"
+    links:
+      easier: []
+      harder: []
+    evaluation_criteria:
+      - "Identifies premature client timeout marking `FAILED` instead of `PENDING_INQUIRY`, fixes state machine, and posts compensating adjustment entries rather than mutating historical rows"
+
+  - id: EXT-OPS-L2-01
+    topic: optional-extras
+    subtopic: devops-sec
+    level: 2
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "An API endpoint `GET /api/v1/invoices/{invoiceId}` checks that the caller has a valid JWT (`ROLE_CUSTOMER`) and returns `invoiceRepo.findById(invoiceId)`. What OWASP API Top 10 #1 vulnerability exists here, and how do you fix it structurally so developers cannot forget the check?"
+      scenario: "Optional Module — OWASP API Security & Linux/Git operations."
+    ar:
+      question: "نقطة النهاية `GET /api/v1/invoices/{invoiceId}` تتحقق من صلاحية الـ JWT (`ROLE_CUSTOMER`) ثم ترجع `invoiceRepo.findById(invoiceId)` مباشرة. ما الثغرة رقم 1 في OWASP API Top 10 الموجودة هنا وكيف تمنعها هيكلياً؟"
+      scenario: "وحدة إضافية: أمن واجهات OWASP وتشخيص الأنظمة."
+    knowledge_points:
+      - {id: kp-bola-idor, text: "Broken Object Level Authorization (BOLA / IDOR): any authenticated user can enumerate other users' invoices"}
+      - {id: kp-scoped-queries, text: "Scope repository queries by authenticated principal/tenant (`findByIdAndCustomerId(id, principal.id)`) + random UUIDs + integration tests"}
+    strong_indicators:
+      - "Names BOLA / IDOR immediately and enforces ownership at the repository query / security-expression boundary (`findByIdAndOwnerId`) rather than relying on UUID obscurity alone"
+    weak_indicators:
+      - "Thinks changing sequential IDs to UUIDs alone fixes broken authorization"
+    twist_probe:
+      en: "On a Linux host running your Java service, disk space alert fires at 99% on `/`, `rm /var/log/app/huge.log` is executed by an operator, yet `df -h` STILL shows 99% full! Why, and how do you verify and reclaim space without rebooting the host?"
+      ar: "امتلأ القرص على خادم Linux بنسبة 99%، فحذف المشغل ملف السجل الضخم بـ `rm`، لكن `df -h` ما زال يظهر 99%! لماذا، وكيف تتحقق وتحرر المساحة دون إعادة تشغيل الخادم؟"
+    links:
+      easier: []
+      harder: []
+    evaluation_criteria:
+      - "Open file descriptor held by running JVM (`lsof +L1` shows `(deleted)` inode); truncate in place (`: > file` / logrotate `copytruncate`) or signal logger reopen"

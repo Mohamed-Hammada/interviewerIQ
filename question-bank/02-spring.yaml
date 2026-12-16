@@ -1,0 +1,241 @@
+topic: spring
+questions:
+  - id: SPR-IOC-L1-01
+    topic: spring
+    subtopic: ioc-boot
+    level: 1
+    type: scenario
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: workfall second interview.md
+    en:
+      question: "Your team inherits a legacy Spring application wired with 1,200 lines of XML. What concrete mechanisms change when moving to Spring Boot 3, and which core Spring container fundamentals stay identical?"
+      scenario: "Modernizing a legacy banking integration service."
+    ar:
+      question: "ورث فريقك تطبيق Spring قديم مضبوط بملفات XML كبيرة. ما الآليات العملية التي تتغير عند الانتقال إلى Spring Boot 3، وما أساسيات حاوية Spring التي تبقى كما هي؟"
+      scenario: "تحديث خدمة تكامل بنكي قديمة."
+    knowledge_points:
+      - {id: kp-autoconfig-starters, text: "Curated starters, @Conditional auto-configuration, embedded server, Actuator"}
+      - {id: kp-core-unchanged, text: "IoC container, DI graph, BeanPostProcessors, AOP proxies, and transaction semantics remain the same"}
+    strong_indicators:
+      - "Separates Boot's opinionated auto-configuration & BOM management from core Spring IoC/AOP mechanics"
+    weak_indicators:
+      - "Claims 'Spring Boot is a completely different faster framework' or lists Spring Boot CLI as essential"
+    twist_probe:
+      en: "A starter automatically configures a `DataSource` bean you do not want yet. How do you inspect why Boot created it and disable just that auto-configuration cleanly?"
+      ar: "قام أحد الـ starters بإنشاء `DataSource` تلقائياً وأنت لا تريده حالياً. كيف تعرف سبب إنشائه وكيف تعطّل هذه التهيئة تحديداً؟"
+    links:
+      easier: []
+      harder: [SPR-IOC-L2-02, SPR-IOC-L3-08]
+    evaluation_criteria:
+      - "Uses `--debug` ConditionEvaluationReport / `/actuator/conditions` and `exclude = DataSourceAutoConfiguration.class`"
+
+  - id: SPR-IOC-L2-02
+    topic: spring
+    subtopic: ioc-boot
+    level: 2
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: musula.md
+    en:
+      question: "A service class has eight `@Autowired` private fields. Unit tests require booting Spring or reflection hacks, and adding a new feature triggers `BeanCurrentlyInCreationException`. How do you refactor the injection style and resolve the startup crash?"
+      scenario: "Untestable service layer with hidden circular dependencies."
+    ar:
+      question: "صف خدمة يحتوي على 8 حقول خاصة عليها `@Autowired`. كتابة unit tests صعبة، وإضافة ميزة جديدة سببت خطأ `BeanCurrentlyInCreationException` عند الإقلاع. كيف تعيد هيكلة الحقن وتعالج المشكلة؟"
+      scenario: "خدمة متشابكة مع اعتماد دائري يوقف الإقلاع."
+    knowledge_points:
+      - {id: kp-ctor-injection, text: "Constructor injection enables final fields, plain-Java unit tests, and explicit dependency counts"}
+      - {id: kp-break-cycle, text: "Break circular dependency by extracting shared domain collaborator or domain events (@Lazy is only a temporary band-aid)"}
+    strong_indicators:
+      - "Switches to constructor injection, treats 8 dependencies as an SRP violation, and extracts a third collaborator instead of hiding behind `@Lazy`"
+    weak_indicators:
+      - "Suggests setter/field injection or `spring.main.allow-circular-references=true` as the permanent fix"
+    twist_probe:
+      en: "Two beans implement `PaymentGateway` and startup fails with `NoUniqueBeanDefinitionException`. Compare `@Primary`, `@Qualifier`, and injecting `Map<String, PaymentGateway>` / `List<PaymentGateway>`."
+      ar: "يوجد Beanـان يطبقان `PaymentGateway` وفشل الإقلاع بـ `NoUniqueBeanDefinitionException`. قارن بين `@Primary` و`@Qualifier` وحقن قائمة أو خريطة من التطبيقات."
+    links:
+      easier: [SPR-IOC-L1-01]
+      harder: [SPR-IOC-L2-03]
+    evaluation_criteria:
+      - "Prefers strategy dispatch via `List<PaymentGateway>` / `supports(type)` over brittle qualifiers"
+
+  - id: SPR-IOC-L2-03
+    topic: spring
+    subtopic: ioc-boot
+    level: 2
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: nigeria.md
+    en:
+      question: "A developer annotates `ReportContext` with `@Scope(\"prototype\")` and injects it into a default `@Service` singleton via constructor. In production, every HTTP request mutates the exact same `ReportContext` instance! Why, and how do you fix it?"
+      scenario: "Cross-request state corruption despite `@Scope(\"prototype\")`."
+    ar:
+      question: "وضع مطور `@Scope(\"prototype\")` على `ReportContext` وحقنه عبر constructor داخل `@Service` افتراضي. في الإنتاج تبين أن كل الطلبات تعدّل نفس النسخة! لماذا حدث ذلك وكيف تصلحه؟"
+      scenario: "تداخل بيانات الطلبات رغم تحديد نطاق prototype."
+    knowledge_points:
+      - {id: kp-singleton-freezes-proto, text: "Singleton constructor runs once at startup, capturing a single prototype instance forever"}
+      - {id: kp-objectprovider, text: "Use ObjectProvider<T>.getObject(), @Lookup, scoped proxy, or pass stateless method parameters"}
+    strong_indicators:
+      - "Explains startup-time wiring and prefers passing per-request value objects as method args (or `ObjectProvider<T>` when container lifecycle is truly needed)"
+    weak_indicators:
+      - "Insists prototype beans always create a new object on every method call automatically"
+    twist_probe:
+      en: "In what exact order do Constructor, `@Autowired` setters, `BeanPostProcessor.postProcessBeforeInitialization`, `@PostConstruct`, and `ApplicationReadyEvent` execute?"
+      ar: "بأي ترتيب دقيق يعمل كل من Constructor وحقن التبعيات و`BeanPostProcessor` و`@PostConstruct` و`ApplicationReadyEvent`؟"
+    links:
+      easier: [SPR-IOC-L2-02]
+      harder: [SPR-IOC-L3-04]
+    evaluation_criteria:
+      - "Orders Constructor -> DI -> BPP beforeInit -> @PostConstruct -> BPP afterInit (AOP proxy creation!) -> ApplicationReadyEvent"
+
+  - id: SPR-IOC-L3-04
+    topic: spring
+    subtopic: ioc-boot
+    level: 3
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: nigeria.md
+    en:
+      question: "A `@Service` stores `private Tenant currentTenant;` set at the start of `processInvoice()`. Under concurrent load, Customer A occasionally receives Customer B's invoice PDF. Explain the root cause and evaluate three different ways to pass tenant context."
+      scenario: "Critical multi-tenant data leak under load."
+    ar:
+      question: "يحتفظ `@Service` بالحقل `private Tenant currentTenant;` ويضبطه في بداية الدالة. تحت الضغط المتزامن وصلت فاتورة العميل B إلى العميل A. اشرح السبب وقارن بين 3 طرق آمنة لتمرير سياق المستأجر."
+      scenario: "تسرب بيانات خطير بين العملاء في نظام متعدد المستأجرين."
+    knowledge_points:
+      - {id: kp-singleton-shared-state, text: "Spring singletons share heap fields across all worker threads without isolation"}
+      - {id: kp-context-propagation, text: "Explicit method args > ScopedValue (Java 21) / ThreadLocal with mandatory finally filter cleanup > @RequestScope proxy"}
+    strong_indicators:
+      - "Recommends stateless services with explicit parameters first, and warns about `ThreadLocal` leaks on pooled threads if `remove()` is missed in `finally`"
+    weak_indicators:
+      - "Suggests making `processInvoice()` `synchronized` on a singleton service (serializing the entire application)"
+    twist_probe:
+      en: "You store `Tenant` in a `ThreadLocal` cleared in a Servlet `Filter`, then `processInvoice()` spawns an `@Async` task. What tenant does the async thread see?"
+      ar: "وضعت `Tenant` في `ThreadLocal` يُنظف في `Filter`، ثم أطلقت مهمة `@Async`. أي مستأجر يراه خيط التنفيذ غير المتزامن؟"
+    links:
+      easier: [SPR-IOC-L2-03]
+      harder: [SPR-IOC-L3-08]
+    evaluation_criteria:
+      - "Explains `null` (or stale value!) on pooled async worker unless a `TaskDecorator` copies and clears context"
+
+  - id: SPR-IOC-L3-08
+    topic: spring
+    subtopic: ioc-boot
+    level: 3
+    type: scenario
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: Question Bank v1
+    en:
+      question: "You build a shared internal starter library for company microservices. How do you make its `AuditClient` bean activate ONLY when `audit.enabled=true` AND allow any service to replace it simply by declaring its own `@Bean AuditClient`?"
+      scenario: "Authoring a clean Spring Boot 3 auto-configuration module."
+    ar:
+      question: "تبني مكتبة starter داخلية مشتركة لخدمات الشركة. كيف تجعل الـ Bean `AuditClient` يتفعل فقط عند `audit.enabled=true` وتسمح لأي خدمة باستبداله بمجرد تعريف `@Bean` خاص بها؟"
+      scenario: "تصميم Auto-Configuration معياري في Spring Boot 3."
+    knowledge_points:
+      - {id: kp-autoconfig-imports, text: "Register in META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports"}
+      - {id: kp-conditionals, text: "@ConditionalOnProperty + @ConditionalOnMissingBean(AuditClient.class)"}
+    strong_indicators:
+      - "Uses Boot 3 `AutoConfiguration.imports` (not legacy Boot 2 `spring.factories`) plus `@ConditionalOnMissingBean` on the `@Bean` method"
+    weak_indicators:
+      - "Uses `@ComponentScan` across company packages, forcing bean collisions"
+    twist_probe:
+      en: "`maxRetries` is set to `2` in `application.yml`, `4` in `application-prod.yml` (active profile `prod`), `6` in env var `AUDIT_MAX_RETRIES`, and `--audit.max-retries=8` on CLI. Which value wins?"
+      ar: "الخاصية مضبوطة على `2` في `application.yml` و`4` في `application-prod.yml` و`6` في متغير البيئة و`8` في سطر الأوامر CLI. أي قيمة تفوز؟"
+    links:
+      easier: [SPR-IOC-L1-01]
+      harder: [SPR-TX-L3-05]
+    evaluation_criteria:
+      - "Orders precedence accurately: CLI args (`8`) > OS Env (`6`) > profile YAML (`4`) > base YAML (`2`)"
+
+  - id: SPR-TX-L3-05
+    topic: spring
+    subtopic: transactions-aop
+    level: 3
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: nigeria.md
+    en:
+      question: "In `PaymentService`, `public void charge()` is `@Transactional` and calls `this.recordAttempt()` annotated `@Transactional(propagation = REQUIRES_NEW)`. When `charge()` later throws `RuntimeException`, the attempt log disappears too! Explain why and how to fix it."
+      scenario: "Missing audit attempt rows whenever a payment rolls back."
+    ar:
+      question: "داخل `PaymentService`، الدالة `charge()` عليها `@Transactional` وتستدعي `this.recordAttempt()` التي عليها `@Transactional(propagation = REQUIRES_NEW)`. عند حدوث `RuntimeException` لاحقاً يختفي سجل المحاولة أيضاً! اشرح السبب والحل."
+      scenario: "اختفاء سجلات محاولات الدفع الفاشلة مع عملية الـ rollback."
+    knowledge_points:
+      - {id: kp-aop-self-invocation, text: "Spring AOP proxies only intercept external calls through the proxy; `this.method()` bypasses TransactionInterceptor"}
+      - {id: kp-tx-fix, text: "Extract separate AttemptLogService bean or use TransactionTemplate with PROPAGATION_REQUIRES_NEW"}
+    strong_indicators:
+      - "Explains CGLIB/JDK proxy boundary, why `this.` bypasses advice, AND notes `REQUIRES_NEW` borrows a second DB connection from HikariCP"
+    weak_indicators:
+      - "Defines AOP terms (pointcut, join point) without knowing how Spring proxies cause self-invocation bypass"
+    twist_probe:
+      en: "After extracting `AttemptLogService`, under peak load all 20 HikariCP connections freeze in a pool deadlock while `charge()` holds 1 connection and waits for `REQUIRES_NEW` to grab a 2nd connection! How did that happen?"
+      ar: "بعد فصل `AttemptLogService`، تجمدت الخدمة تحت الضغط بسبب نفاد اتصالات HikariCP العشرين أثناء انتظار `REQUIRES_NEW` لاتصال ثانٍ! كيف حدث هذا الـ Pool Deadlock وكيف تعالجه؟"
+    links:
+      easier: [SPR-IOC-L3-08]
+      harder: [SPR-JPA-L4-09]
+    evaluation_criteria:
+      - "Recognizes nested connection acquisition deadlock when 20 concurrent outer transactions hold all 20 pool connections; avoids holding DB transactions open across slow operations or publishes async/after-rollback events"
+
+  - id: SPR-JPA-L4-09
+    topic: spring
+    subtopic: jpa-hibernate
+    level: 4
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: Question Bank v1
+    en:
+      question: "`GET /orders?page=0&size=100` takes 35 ms locally on 5 rows, but 4.2 seconds in production, executing 201 SQL queries per request. Diagnose the issue and compare `JOIN FETCH`, `@EntityGraph`, `@BatchSize`, and DTO projections when pagination is required."
+      scenario: "Production DB CPU saturation on a paginated JPA list endpoint."
+    ar:
+      question: "طلب `GET /orders?page=0&size=100` يستغرق 35ms في التطوير لكنه يستغرق 4.2 ثانية في الإنتاج وينفذ 201 استعلام SQL في الطلب الواحد. شخّص المشكلة وقارن بين `JOIN FETCH` و`@EntityGraph` و`@BatchSize` و DTO Projections مع وجود Pagination."
+      scenario: "استنزاف قاعدة البيانات بسبب استعلامات متكررة في صفحة عرض الطلبات."
+    knowledge_points:
+      - {id: kp-n-plus-1, text: "Lazy collection/to-one access inside mapping loop triggers N+1 queries"}
+      - {id: kp-pagination-join-fetch, text: "Collection JOIN FETCH + Pageable forces Hibernate HHH90003004 in-memory pagination! Use two-step ID query, @BatchSize, or read-only DTO projection"}
+    strong_indicators:
+      - "Warns against `JOIN FETCH` on `OneToMany` with `Pageable` (loads whole table into JVM memory!) and recommends read-only DTO projections or two-query ID pagination"
+    weak_indicators:
+      - "Suggests changing associations to `FetchType.EAGER` globally or slapping Redis in front of broken SQL"
+    twist_probe:
+      en: "Why is `spring.jpa.open-in-view=true` (OSIV, enabled by default in Boot) dangerous for HikariCP throughput in microservices?"
+      ar: "لماذا يُعد تفعيل `spring.jpa.open-in-view=true` الافتراضي خطراً على إنتاجية `HikariCP` في الخدمات المصغرة؟"
+    links:
+      easier: [SPR-TX-L3-05]
+      harder: [DB-SQL-L4-04]
+    evaluation_criteria:
+      - "Explains that OSIV keeps the DB connection pinned during JSON serialization and controller filters/HTTP calls after `@Transactional` exits"
+
+  - id: SPR-WEB-L2-06
+    topic: spring
+    subtopic: web-security-test
+    level: 2
+    type: scenario
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: musula.md
+    en:
+      question: "Design a production-grade Spring Boot 3 REST controller & error-handling layer for creating and cancelling orders, ensuring JPA entities never leak, input validation errors return structured RFC 7807 `ProblemDetail`, and stack traces never reach clients."
+      scenario: "Hardening public REST APIs before external security audit."
+    ar:
+      question: "صمم طبقة REST Controller ومعالجة أخطاء جاهزة للإنتاج في Spring Boot 3 لإنشاء وإلغاء الطلبات بحيث لا تتسرب كيانات JPA، وتعود أخطاء التحقق بصيغة معيارية `ProblemDetail` دون كشف Stack Traces."
+      scenario: "تأمين واجهات API قبل التدقيق الأمني."
+    knowledge_points:
+      - {id: kp-dto-validation, text: "Separate request/response DTO records with @Valid Jakarta Bean Validation"}
+      - {id: kp-controller-advice, text: "@RestControllerAdvice mapping MethodArgumentNotValidException & domain errors to ProblemDetail"}
+    strong_indicators:
+      - "Uses immutable Java `record` DTOs, `@Valid`, `201 Created` + `Location`, and centralized `@RestControllerAdvice` returning `ProblemDetail`"
+    weak_indicators:
+      - "Accepts `@Entity` directly in `@RequestBody` (mass-assignment vulnerability!)"
+    twist_probe:
+      en: "How do you test this controller layer in under 1 second without starting PostgreSQL or Kafka, AND how do you verify PostgreSQL-specific SQL queries separately?"
+      ar: "كيف تختبر طبقة الـ Controller في أقل من ثانية دون تشغيل PostgreSQL أو Kafka، وكيف تختبر استعلامات PostgreSQL الخاصة بشكل منفصل وموثوق؟"
+    links:
+      easier: [SPR-IOC-L1-01]
+      harder: [SPR-JPA-L4-09]
+    evaluation_criteria:
+      - "Combines `@WebMvcTest` + `MockMvc` + `@MockitoBean` for web slice with `@DataJpaTest` / Testcontainers PostgreSQL (avoiding H2 SQL dialect false positives)"

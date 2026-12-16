@@ -1,0 +1,2061 @@
+use crate::db::{new_id, now_iso, DbPool};
+use crate::engine::{
+    default_starting_level, suggest_next, AdaptiveRecommendation, AdaptiveSessionState,
+    AskedAnswerRecord, TopicCursorState,
+};
+use crate::error::{AppError, AppResult};
+use crate::importer::{
+    export_questions_csv, import_questions_into_db, load_all_questions_from_db,
+    parse_questions_csv, parse_questions_json, parse_questions_yaml,
+};
+use crate::models::*;
+use crate::report::{
+    render_csv_report, render_html_report, render_markdown_report, FullReportPayload,
+};
+use crate::scoring::{compute_session_scores, ScoredAnswerInput, ScoringThresholds};
+use crate::validator::validate_bank;
+use axum::{
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::{get, post, put},
+    Json, Router,
+};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+pub fn api_router(pool: DbPool) -> Router {
+    Router::new()
+        .route("/api/dashboard", get(get_dashboard))
+        .route("/api/topics", get(list_topics).post(create_topic))
+        .route("/api/topics/:slug/subtopics", post(create_subtopic))
+        .route("/api/templates", get(list_templates))
+        .route("/api/domains", get(list_domains))
+        .route("/api/questions", get(list_questions).post(upsert_question))
+        .route("/api/questions/validate", get(validate_current_bank))
+        .route("/api/questions/import", post(import_questions_api))
+        .route("/api/questions/export", get(export_questions_api))
+        .route("/api/questions/:id", get(get_question).put(update_question).delete(retire_question))
+        .route("/api/questions/:id/review", post(mark_question_reviewed))
+        .route("/api/candidates", get(list_candidates).post(create_candidate))
+        .route("/api/candidates/:id", get(get_candidate_history).delete(delete_candidate))
+        .route("/api/sessions", get(list_sessions).post(start_session))
+        .route("/api/sessions/:id", get(get_session_detail))
+        .route("/api/sessions/:id/ask", post(ask_session_question))
+        .route("/api/sessions/:id/questions/:sq_id/evaluate", post(evaluate_session_question))
+        .route("/api/sessions/:id/questions/:sq_id/notes", put(autosave_question_notes))
+        .route("/api/sessions/:id/questions/:sq_id/steps", put(update_incident_steps))
+        .route("/api/sessions/:id/topics/:topic_slug", put(update_session_topic))
+        .route("/api/sessions/:id/business", get(get_business_assessment).put(save_business_assessment))
+        .route("/api/sessions/:id/sysdesign", get(get_sysdesign_assessment).put(save_sysdesign_assessment))
+        .route("/api/sessions/:id/wrapup", put(save_session_wrapup))
+        .route("/api/sessions/:id/report", get(get_session_report))
+        .route("/api/sessions/:id/export", get(export_session_report))
+        .route("/api/settings", get(get_settings).put(update_settings))
+        .with_state(pool)
+}
+
+async fn get_dashboard(State(pool): State<DbPool>) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let total_questions: i64 =
+        conn.query_row("SELECT COUNT(*) FROM question WHERE status != 'retired'", [], |r| r.get(0))?;
+    let draft_questions: i64 =
+        conn.query_row("SELECT COUNT(*) FROM question WHERE status = 'draft'", [], |r| r.get(0))?;
+    let reviewed_questions: i64 =
+        conn.query_row("SELECT COUNT(*) FROM question WHERE status = 'reviewed'", [], |r| r.get(0))?;
+    let needs_ver: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM question WHERE needs_verification = 1 AND status != 'retired'",
+        [],
+        |r| r.get(0),
+    )?;
+    let total_candidates: i64 =
+        conn.query_row("SELECT COUNT(*) FROM candidate", [], |r| r.get(0))?;
+    let active_sessions: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM interview_session WHERE status = 'active'",
+        [],
+        |r| r.get(0),
+    )?;
+    let completed_sessions: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM interview_session WHERE status = 'completed'",
+        [],
+        |r| r.get(0),
+    )?;
+
+    let mut stmt = conn.prepare(
+        "SELECT s.id, c.display_name, s.target_role, s.status, s.started_at, s.final_recommendation,
+                (SELECT COUNT(*) FROM session_question sq WHERE sq.session_id = s.id)
+         FROM interview_session s
+         JOIN candidate c ON c.id = s.candidate_id
+         ORDER BY s.started_at DESC LIMIT 8",
+    )?;
+    let recent: Vec<Value> = stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "candidate_name": r.get::<_, String>(1)?,
+                "target_role": r.get::<_, String>(2)?,
+                "status": r.get::<_, String>(3)?,
+                "started_at": r.get::<_, String>(4)?,
+                "final_recommendation": r.get::<_, String>(5)?,
+                "asked_count": r.get::<_, i64>(6)?,
+            }))
+        })?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    Ok(Json(json!({
+        "stats": {
+            "total_questions": total_questions,
+            "draft_questions": draft_questions,
+            "reviewed_questions": reviewed_questions,
+            "needs_verification": needs_ver,
+            "total_candidates": total_candidates,
+            "active_sessions": active_sessions,
+            "completed_sessions": completed_sessions
+        },
+        "recent_sessions": recent
+    })))
+}
+
+async fn list_topics(State(pool): State<DbPool>) -> AppResult<Json<Vec<TopicDto>>> {
+    let conn = pool.conn.lock().unwrap();
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.slug, t.name_en, t.name_ar, t.category, t.display_order, t.is_optional,
+                (SELECT COUNT(*) FROM question q WHERE q.topic_id = t.id AND q.status != 'retired')
+         FROM topic t ORDER BY t.display_order, t.slug",
+    )?;
+    let topics_raw: Vec<(String, String, String, String, String, i32, bool, usize)> = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get::<_, i32>(6)? != 0,
+                r.get::<_, i64>(7)? as usize,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut out = Vec::with_capacity(topics_raw.len());
+    for (id, slug, name_en, name_ar, category, display_order, is_optional, question_count) in
+        topics_raw
+    {
+        let mut s_stmt = conn.prepare(
+            "SELECT st.id, st.topic_id, st.slug, st.name_en, st.name_ar, st.display_order,
+                    (SELECT COUNT(*) FROM question q WHERE q.subtopic_id = st.id AND q.status != 'retired')
+             FROM subtopic st WHERE st.topic_id = ?1 ORDER BY st.display_order, st.slug",
+        )?;
+        let subtopics = s_stmt
+            .query_map(params![id], |r| {
+                Ok(SubtopicDto {
+                    id: r.get(0)?,
+                    topic_id: r.get(1)?,
+                    slug: r.get(2)?,
+                    name_en: r.get(3)?,
+                    name_ar: r.get(4)?,
+                    display_order: r.get(5)?,
+                    question_count: r.get::<_, i64>(6)? as usize,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        out.push(TopicDto {
+            id,
+            slug,
+            name_en,
+            name_ar,
+            category,
+            display_order,
+            is_optional,
+            question_count,
+            subtopics,
+        });
+    }
+    Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateTopicReq {
+    slug: String,
+    name_en: String,
+    name_ar: String,
+    #[serde(default = "default_cat")]
+    category: String,
+    #[serde(default)]
+    is_optional: bool,
+}
+fn default_cat() -> String {
+    "custom".into()
+}
+
+async fn create_topic(
+    State(pool): State<DbPool>,
+    Json(req): Json<CreateTopicReq>,
+) -> AppResult<Json<Value>> {
+    let slug = sanitize_slug(&req.slug);
+    if slug.is_empty() || req.name_en.trim().is_empty() || req.name_ar.trim().is_empty() {
+        return Err(AppError::Validation(
+            "slug, name_en, and name_ar are required".into(),
+        ));
+    }
+    let conn = pool.conn.lock().unwrap();
+    let id = format!("topic-{slug}");
+    conn.execute(
+        "INSERT INTO topic (id, slug, name_en, name_ar, category, display_order, is_optional)
+         VALUES (?1, ?2, ?3, ?4, ?5, 50, ?6)",
+        params![
+            id,
+            slug,
+            req.name_en.trim(),
+            req.name_ar.trim(),
+            req.category,
+            i32::from(req.is_optional)
+        ],
+    )?;
+    Ok(Json(json!({"id": id, "slug": slug})))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateSubtopicReq {
+    slug: String,
+    name_en: String,
+    name_ar: String,
+}
+
+async fn create_subtopic(
+    State(pool): State<DbPool>,
+    Path(topic_slug): Path<String>,
+    Json(req): Json<CreateSubtopicReq>,
+) -> AppResult<Json<Value>> {
+    let sub_slug = sanitize_slug(&req.slug);
+    if sub_slug.is_empty() || req.name_en.trim().is_empty() || req.name_ar.trim().is_empty() {
+        return Err(AppError::Validation(
+            "slug, name_en, and name_ar are required".into(),
+        ));
+    }
+    let conn = pool.conn.lock().unwrap();
+    let topic_id: String = conn
+        .query_row(
+            "SELECT id FROM topic WHERE slug = ?1",
+            params![topic_slug],
+            |r| r.get(0),
+        )
+        .map_err(|_| AppError::NotFound(format!("Topic '{topic_slug}' not found")))?;
+    let id = format!("sub-{topic_slug}-{sub_slug}");
+    conn.execute(
+        "INSERT INTO subtopic (id, topic_id, slug, name_en, name_ar, display_order)
+         VALUES (?1, ?2, ?3, ?4, ?5, 50)",
+        params![
+            id,
+            topic_id,
+            sub_slug,
+            req.name_en.trim(),
+            req.name_ar.trim()
+        ],
+    )?;
+    Ok(Json(json!({"id": id, "slug": sub_slug})))
+}
+
+async fn list_templates(State(pool): State<DbPool>) -> AppResult<Json<Vec<InterviewTemplateDto>>> {
+    let conn = pool.conn.lock().unwrap();
+    let mut stmt = conn.prepare(
+        "SELECT id, slug, name_en, name_ar, target_role, default_time_budget_min, topic_weights_json, starting_levels_json
+         FROM interview_template ORDER BY default_time_budget_min, slug",
+    )?;
+    let list = stmt
+        .query_map([], |r| {
+            let wj: String = r.get(6)?;
+            let sj: String = r.get(7)?;
+            Ok(InterviewTemplateDto {
+                id: r.get(0)?,
+                slug: r.get(1)?,
+                name_en: r.get(2)?,
+                name_ar: r.get(3)?,
+                target_role: r.get(4)?,
+                default_time_budget_min: r.get(5)?,
+                topic_weights: serde_json::from_str(&wj).unwrap_or_default(),
+                starting_levels: serde_json::from_str(&sj).unwrap_or_default(),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(list))
+}
+
+async fn list_domains(State(pool): State<DbPool>) -> AppResult<Json<Vec<DomainTemplateDto>>> {
+    let conn = pool.conn.lock().unwrap();
+    let mut stmt = conn.prepare(
+        "SELECT id, slug, name_en, name_ar, default_main_entity, stages_json, extension_json
+         FROM domain_template ORDER BY slug",
+    )?;
+    let list = stmt
+        .query_map([], |r| {
+            let st_j: String = r.get(5)?;
+            let ex_j: String = r.get(6)?;
+            Ok(DomainTemplateDto {
+                id: r.get(0)?,
+                slug: r.get(1)?,
+                name_en: r.get(2)?,
+                name_ar: r.get(3)?,
+                default_main_entity: r.get(4)?,
+                stages: serde_json::from_str(&st_j).unwrap_or_default(),
+                extensions: serde_json::from_str(&ex_j).unwrap_or_default(),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(list))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct QuestionFilter {
+    topic: Option<String>,
+    subtopic: Option<String>,
+    level: Option<i32>,
+    status: Option<String>,
+    qtype: Option<String>,
+    search: Option<String>,
+    needs_verification: Option<bool>,
+    ar_needs_review: Option<bool>,
+    include_retired: Option<bool>,
+}
+
+async fn list_questions(
+    State(pool): State<DbPool>,
+    Query(f): Query<QuestionFilter>,
+) -> AppResult<Json<Vec<QuestionSpec>>> {
+    let conn = pool.conn.lock().unwrap();
+    let all = load_all_questions_from_db(&conn, f.include_retired.unwrap_or(false))?;
+    let q_lower = f.search.as_ref().map(|s| s.to_lowercase());
+    let filtered: Vec<QuestionSpec> = all
+        .into_iter()
+        .filter(|q| {
+            if let Some(t) = &f.topic {
+                if !t.is_empty() && &q.topic != t {
+                    return false;
+                }
+            }
+            if let Some(st) = &f.subtopic {
+                if !st.is_empty() && &q.subtopic != st {
+                    return false;
+                }
+            }
+            if let Some(lvl) = f.level {
+                if q.level != lvl {
+                    return false;
+                }
+            }
+            if let Some(s) = &f.status {
+                if !s.is_empty() && &q.status != s {
+                    return false;
+                }
+            }
+            if let Some(qt) = &f.qtype {
+                if !qt.is_empty() && &q.question_type != qt {
+                    return false;
+                }
+            }
+            if let Some(nv) = f.needs_verification {
+                if nv && !q.needs_verification {
+                    return false;
+                }
+            }
+            if let Some(ar) = f.ar_needs_review {
+                if ar && !q.ar_needs_review {
+                    return false;
+                }
+            }
+            if let Some(term) = &q_lower {
+                if !term.is_empty() {
+                    let hay = format!(
+                        "{} {} {} {} {}",
+                        q.id.to_lowercase(),
+                        q.en.question.to_lowercase(),
+                        q.ar.question,
+                        q.topic,
+                        q.subtopic
+                    );
+                    if !hay.contains(term) {
+                        return false;
+                    }
+                }
+            }
+            true
+        })
+        .collect();
+    Ok(Json(filtered))
+}
+
+async fn get_question(
+    State(pool): State<DbPool>,
+    Path(id): Path<String>,
+) -> AppResult<Json<QuestionSpec>> {
+    let conn = pool.conn.lock().unwrap();
+    let all = load_all_questions_from_db(&conn, true)?;
+    let found = all
+        .into_iter()
+        .find(|q| q.id == id)
+        .ok_or_else(|| AppError::NotFound(format!("Question '{id}' not found")))?;
+    Ok(Json(found))
+}
+
+async fn upsert_question(
+    State(pool): State<DbPool>,
+    Json(q): Json<QuestionSpec>,
+) -> AppResult<Json<Value>> {
+    let mut conn = pool.conn.lock().unwrap();
+    let report = import_questions_into_db(&mut conn, &[q.clone()], true)?;
+    Ok(Json(json!({"id": q.id, "validation": report})))
+}
+
+async fn update_question(
+    State(pool): State<DbPool>,
+    Path(id): Path<String>,
+    Json(mut q): Json<QuestionSpec>,
+) -> AppResult<Json<Value>> {
+    q.id = id.clone();
+    let mut conn = pool.conn.lock().unwrap();
+    let report = import_questions_into_db(&mut conn, &[q], true)?;
+    Ok(Json(json!({"id": id, "validation": report})))
+}
+
+async fn retire_question(
+    State(pool): State<DbPool>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let changed = conn.execute(
+        "UPDATE question SET status = 'retired', updated_at = ?1 WHERE id = ?2",
+        params![now_iso(), id],
+    )?;
+    if changed == 0 {
+        return Err(AppError::NotFound(format!("Question '{id}' not found")));
+    }
+    Ok(Json(json!({"id": id, "status": "retired"})))
+}
+
+async fn mark_question_reviewed(
+    State(pool): State<DbPool>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let changed = conn.execute(
+        "UPDATE question SET status = 'reviewed', needs_verification = 0, ar_needs_review = 0, updated_at = ?1 WHERE id = ?2",
+        params![now_iso(), id],
+    )?;
+    if changed == 0 {
+        return Err(AppError::NotFound(format!("Question '{id}' not found")));
+    }
+    Ok(Json(json!({"id": id, "status": "reviewed"})))
+}
+
+async fn validate_current_bank(State(pool): State<DbPool>) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let all = load_all_questions_from_db(&conn, false)?;
+    let report = validate_bank(&all, None);
+    Ok(Json(json!(report)))
+}
+
+#[derive(Debug, Deserialize)]
+struct ImportBankReq {
+    format: String, // yaml | json | csv
+    content: String,
+}
+
+async fn import_questions_api(
+    State(pool): State<DbPool>,
+    Json(req): Json<ImportBankReq>,
+) -> AppResult<Json<Value>> {
+    let parsed = match req.format.to_lowercase().as_str() {
+        "yaml" | "yml" => parse_questions_yaml(&req.content)?,
+        "json" => parse_questions_json(&req.content)?,
+        "csv" => parse_questions_csv(&req.content)?,
+        other => {
+            return Err(AppError::Validation(format!(
+                "Unsupported import format '{other}' (use yaml, json, or csv)"
+            )))
+        }
+    };
+    let mut conn = pool.conn.lock().unwrap();
+    let report = import_questions_into_db(&mut conn, &parsed, true)?;
+    Ok(Json(json!({
+        "imported": parsed.len(),
+        "report": report
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ExportFormatQuery {
+    #[serde(default = "default_yaml")]
+    format: String,
+    topic: Option<String>,
+}
+fn default_yaml() -> String {
+    "yaml".into()
+}
+
+async fn export_questions_api(
+    State(pool): State<DbPool>,
+    Query(q): Query<ExportFormatQuery>,
+) -> AppResult<impl IntoResponse> {
+    let conn = pool.conn.lock().unwrap();
+    let mut list = load_all_questions_from_db(&conn, false)?;
+    if let Some(t) = &q.topic {
+        if !t.is_empty() {
+            list.retain(|x| &x.topic == t);
+        }
+    }
+    let (mime, ext, body) = match q.format.to_lowercase().as_str() {
+        "json" => (
+            "application/json; charset=utf-8",
+            "json",
+            serde_json::to_string_pretty(&QuestionBankFile {
+                topic: q.topic.clone(),
+                questions: list,
+            })?,
+        ),
+        "csv" => (
+            "text/csv; charset=utf-8",
+            "csv",
+            export_questions_csv(&list)?,
+        ),
+        _ => (
+            "application/x-yaml; charset=utf-8",
+            "yaml",
+            serde_yaml::to_string(&QuestionBankFile {
+                topic: q.topic.clone(),
+                questions: list,
+            })?,
+        ),
+    };
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, mime.parse().unwrap());
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        format!("attachment; filename=\"question-bank.{ext}\"")
+            .parse()
+            .unwrap(),
+    );
+    Ok((StatusCode::OK, headers, body))
+}
+
+async fn list_candidates(State(pool): State<DbPool>) -> AppResult<Json<Vec<CandidateDto>>> {
+    let conn = pool.conn.lock().unwrap();
+    let mut stmt = conn.prepare(
+        "SELECT c.id, c.display_name, c.target_role, c.years_experience, c.reference_code, c.notes, c.created_at,
+                (SELECT COUNT(*) FROM interview_session s WHERE s.candidate_id = c.id)
+         FROM candidate c ORDER BY c.created_at DESC",
+    )?;
+    let list = stmt
+        .query_map([], |r| {
+            Ok(CandidateDto {
+                id: r.get(0)?,
+                display_name: r.get(1)?,
+                target_role: r.get(2)?,
+                years_experience: r.get(3)?,
+                reference_code: r.get(4)?,
+                notes: r.get(5)?,
+                created_at: r.get(6)?,
+                session_count: r.get::<_, i64>(7)? as usize,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(list))
+}
+
+async fn create_candidate(
+    State(pool): State<DbPool>,
+    Json(req): Json<CreateCandidateReq>,
+) -> AppResult<Json<CandidateDto>> {
+    if req.display_name.trim().is_empty() {
+        return Err(AppError::Validation("Candidate name/alias is required".into()));
+    }
+    let conn = pool.conn.lock().unwrap();
+    let id = new_id();
+    let now = now_iso();
+    let role = if req.target_role.trim().is_empty() {
+        "senior".to_string()
+    } else {
+        req.target_role.trim().to_lowercase()
+    };
+    conn.execute(
+        "INSERT INTO candidate (id, display_name, target_role, years_experience, reference_code, notes, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id,
+            req.display_name.trim(),
+            role,
+            req.years_experience,
+            req.reference_code.trim(),
+            req.notes.trim(),
+            now
+        ],
+    )?;
+    Ok(Json(CandidateDto {
+        id,
+        display_name: req.display_name.trim().to_string(),
+        target_role: role,
+        years_experience: req.years_experience,
+        reference_code: req.reference_code.trim().to_string(),
+        notes: req.notes.trim().to_string(),
+        created_at: now,
+        session_count: 0,
+    }))
+}
+
+async fn get_candidate_history(
+    State(pool): State<DbPool>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let cand = conn
+        .query_row(
+            "SELECT id, display_name, target_role, years_experience, reference_code, notes, created_at
+             FROM candidate WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(CandidateDto {
+                    id: r.get(0)?,
+                    display_name: r.get(1)?,
+                    target_role: r.get(2)?,
+                    years_experience: r.get(3)?,
+                    reference_code: r.get(4)?,
+                    notes: r.get(5)?,
+                    created_at: r.get(6)?,
+                    session_count: 0,
+                })
+            },
+        )
+        .map_err(|_| AppError::NotFound(format!("Candidate '{id}' not found")))?;
+
+    let mut stmt = conn.prepare(
+        "SELECT id, target_role, status, feeling_score, final_recommendation, final_rationale, started_at, completed_at
+         FROM interview_session WHERE candidate_id = ?1 ORDER BY started_at DESC",
+    )?;
+    let sessions: Vec<Value> = stmt
+        .query_map(params![id], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "target_role": r.get::<_, String>(1)?,
+                "status": r.get::<_, String>(2)?,
+                "feeling_score": r.get::<_, Option<i32>>(3)?,
+                "final_recommendation": r.get::<_, String>(4)?,
+                "final_rationale": r.get::<_, String>(5)?,
+                "started_at": r.get::<_, String>(6)?,
+                "completed_at": r.get::<_, Option<String>>(7)?,
+            }))
+        })?
+        .filter_map(|r| r.ok())
+        .collect();
+
+    Ok(Json(json!({
+        "candidate": cand,
+        "sessions": sessions
+    })))
+}
+
+async fn delete_candidate(
+    State(pool): State<DbPool>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let deleted = conn.execute("DELETE FROM candidate WHERE id = ?1", params![id])?;
+    if deleted == 0 {
+        return Err(AppError::NotFound(format!("Candidate '{id}' not found")));
+    }
+    Ok(Json(json!({"deleted": id})))
+}
+
+async fn list_sessions(State(pool): State<DbPool>) -> AppResult<Json<Vec<Value>>> {
+    let conn = pool.conn.lock().unwrap();
+    let mut stmt = conn.prepare(
+        "SELECT s.id, s.candidate_id, c.display_name, s.target_role, s.status, s.feeling_score,
+                s.final_recommendation, s.started_at, s.completed_at, s.elapsed_sec,
+                (SELECT COUNT(*) FROM session_question sq WHERE sq.session_id = s.id),
+                (SELECT COUNT(*) FROM session_question sq JOIN answer_evaluation ae ON ae.session_question_id = sq.id WHERE sq.session_id = s.id)
+         FROM interview_session s
+         JOIN candidate c ON c.id = s.candidate_id
+         ORDER BY s.started_at DESC",
+    )?;
+    let list = stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "candidate_id": r.get::<_, String>(1)?,
+                "candidate_name": r.get::<_, String>(2)?,
+                "target_role": r.get::<_, String>(3)?,
+                "status": r.get::<_, String>(4)?,
+                "feeling_score": r.get::<_, Option<i32>>(5)?,
+                "final_recommendation": r.get::<_, String>(6)?,
+                "started_at": r.get::<_, String>(7)?,
+                "completed_at": r.get::<_, Option<String>>(8)?,
+                "elapsed_sec": r.get::<_, i32>(9)?,
+                "asked_count": r.get::<_, i64>(10)?,
+                "evaluated_count": r.get::<_, i64>(11)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(list))
+}
+
+async fn start_session(
+    State(pool): State<DbPool>,
+    Json(req): Json<StartSessionReq>,
+) -> AppResult<Json<Value>> {
+    let mut conn = pool.conn.lock().unwrap();
+    let cand_exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM candidate WHERE id = ?1",
+        params![req.candidate_id],
+        |r| r.get(0),
+    )?;
+    if cand_exists == 0 {
+        return Err(AppError::NotFound("Candidate not found".into()));
+    }
+
+    let role = req.target_role.to_lowercase();
+    let mut template_id: Option<String> = None;
+    let mut weights: BTreeMap<String, f64> = BTreeMap::new();
+    let mut starts: BTreeMap<String, i32> = BTreeMap::new();
+
+    if let Some(tpl_slug) = &req.template_slug {
+        if let Ok((tid, wj, sj)) = conn.query_row(
+            "SELECT id, topic_weights_json, starting_levels_json FROM interview_template WHERE slug = ?1",
+            params![tpl_slug],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+        ) {
+            template_id = Some(tid);
+            weights = serde_json::from_str(&wj).unwrap_or_default();
+            starts = serde_json::from_str(&sj).unwrap_or_default();
+        }
+    }
+
+    if !req.topics.is_empty() {
+        weights.clear();
+        starts.clear();
+        for t in &req.topics {
+            weights.insert(t.topic_slug.clone(), t.weight);
+            starts.insert(t.topic_slug.clone(), t.start_level);
+        }
+    } else if weights.is_empty() {
+        for slug in ["java-core", "spring", "databases", "microservices", "messaging"] {
+            weights.insert(slug.into(), 1.5);
+            starts.insert(slug.into(), default_starting_level(&role, slug));
+        }
+    }
+
+    let session_id = new_id();
+    let now = now_iso();
+    let tx = conn.transaction()?;
+
+    tx.execute(
+        "INSERT INTO interview_session
+         (id, candidate_id, interviewer_id, template_id, target_role, status, ui_lang, time_budget_min, elapsed_sec, started_at)
+         VALUES (?1, ?2, 'default-interviewer', ?3, ?4, 'active', ?5, ?6, 0, ?7)",
+        params![
+            session_id,
+            req.candidate_id,
+            template_id,
+            role,
+            req.ui_lang,
+            req.time_budget_min,
+            now
+        ],
+    )?;
+
+    // Order topics by weight DESC, then taxonomy display_order ASC so highest-priority core topics (e.g. java-core) come first
+    let mut ordered_topics: Vec<(String, f64)> = weights.into_iter().collect();
+    ordered_topics.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    for (idx, (slug, w)) in ordered_topics.iter().enumerate() {
+        if let Ok((topic_id, tax_order)) = tx.query_row(
+            "SELECT id, display_order FROM topic WHERE slug = ?1",
+            params![slug],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?)),
+        ) {
+            let sl = starts
+                .get(slug)
+                .copied()
+                .unwrap_or_else(|| default_starting_level(&role, slug))
+                .clamp(1, 5);
+            let ord = ((100 - (*w * 10.0) as i32).max(1) * 100) + tax_order + (idx as i32);
+            tx.execute(
+                "INSERT INTO session_topic
+                 (id, session_id, topic_id, weight, start_level, current_level, ceiling_level, consecutive_failures, status, display_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, 0, 0, 'open', ?6)",
+                params![new_id(), session_id, topic_id, w, sl, ord],
+            )?;
+        }
+    }
+
+    tx.commit()?;
+    let detail = build_session_detail(&conn, &session_id)?;
+    Ok(Json(detail))
+}
+
+async fn get_session_detail(
+    State(pool): State<DbPool>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let detail = build_session_detail(&conn, &id)?;
+    Ok(Json(detail))
+}
+
+fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value> {
+    let header = conn
+        .query_row(
+            "SELECT s.id, s.candidate_id, c.display_name, s.target_role, s.status, s.ui_lang,
+                    s.time_budget_min, s.elapsed_sec, s.feeling_score, s.final_recommendation,
+                    s.final_rationale, s.started_at, s.completed_at
+             FROM interview_session s
+             JOIN candidate c ON c.id = s.candidate_id
+             WHERE s.id = ?1",
+            params![session_id],
+            |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "candidate_id": r.get::<_, String>(1)?,
+                    "candidate_name": r.get::<_, String>(2)?,
+                    "target_role": r.get::<_, String>(3)?,
+                    "status": r.get::<_, String>(4)?,
+                    "ui_lang": r.get::<_, String>(5)?,
+                    "time_budget_min": r.get::<_, i32>(6)?,
+                    "elapsed_sec": r.get::<_, i32>(7)?,
+                    "feeling_score": r.get::<_, Option<i32>>(8)?,
+                    "final_recommendation": r.get::<_, String>(9)?,
+                    "final_rationale": r.get::<_, String>(10)?,
+                    "started_at": r.get::<_, String>(11)?,
+                    "completed_at": r.get::<_, Option<String>>(12)?,
+                }))
+            },
+        )
+        .map_err(|_| AppError::NotFound(format!("Session '{session_id}' not found")))?;
+
+    let target_role = header["target_role"].as_str().unwrap_or("senior").to_string();
+
+    // Load session topics
+    let mut t_stmt = conn.prepare(
+        "SELECT st.id, t.slug, t.name_en, t.name_ar, st.weight, st.start_level, st.current_level,
+                st.ceiling_level, st.consecutive_failures, st.status, st.feeling_score, st.display_order
+         FROM session_topic st
+         JOIN topic t ON t.id = st.topic_id
+         WHERE st.session_id = ?1
+         ORDER BY st.display_order",
+    )?;
+    let mut topic_cursors = Vec::new();
+    let mut topics_json = Vec::new();
+    let t_rows = t_stmt.query_map(params![session_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, f64>(4)?,
+            r.get::<_, i32>(5)?,
+            r.get::<_, i32>(6)?,
+            r.get::<_, i32>(7)?,
+            r.get::<_, i32>(8)?,
+            r.get::<_, String>(9)?,
+            r.get::<_, Option<i32>>(10)?,
+            r.get::<_, i32>(11)?,
+        ))
+    })?;
+    for row in t_rows.flatten() {
+        topic_cursors.push(TopicCursorState {
+            topic_slug: row.1.clone(),
+            weight: row.4,
+            start_level: row.5,
+            current_level: row.6,
+            ceiling_level: row.7,
+            consecutive_failures: row.8,
+            status: row.9.clone(),
+            display_order: row.11,
+        });
+        topics_json.push(json!({
+            "id": row.0,
+            "topic_slug": row.1,
+            "name_en": row.2,
+            "name_ar": row.3,
+            "weight": row.4,
+            "start_level": row.5,
+            "current_level": row.6,
+            "ceiling_level": row.7,
+            "consecutive_failures": row.8,
+            "status": row.9,
+            "feeling_score": row.10,
+            "display_order": row.11
+        }));
+    }
+
+    // Load asked session questions + evaluations
+    let mut sq_stmt = conn.prepare(
+        "SELECT sq.id, t.slug, sq.question_id, sq.display_order, sq.origin,
+                sq.adhoc_question_en, sq.adhoc_question_ar, sq.adhoc_level,
+                sq.snapshot_json, sq.revealed_steps, sq.step_notes_json, sq.asked_at,
+                ae.id, ae.outcome, ae.score, ae.practical_rating, ae.problem_solving_rating,
+                ae.depth_rating, ae.communication_rating, ae.memorization_flag,
+                ae.twist_asked, ae.twist_passed, ae.hints_used, ae.time_spent_sec, ae.notes
+         FROM session_question sq
+         JOIN topic t ON t.id = sq.topic_id
+         LEFT JOIN answer_evaluation ae ON ae.session_question_id = sq.id
+         WHERE sq.session_id = ?1
+         ORDER BY sq.display_order ASC",
+    )?;
+
+    let mut asked_json = Vec::new();
+    let mut history_records = Vec::new();
+
+    let sq_rows: Vec<(
+        String,
+        String,
+        Option<String>,
+        i32,
+        String,
+        String,
+        String,
+        i32,
+        String,
+        i32,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        Option<i32>,
+        Option<i32>,
+        Option<i32>,
+        Option<i32>,
+        Option<String>,
+        Option<i32>,
+        Option<i32>,
+        Option<i32>,
+        Option<i32>,
+        Option<String>,
+    )> = sq_stmt
+        .query_map(params![session_id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+                r.get(11)?,
+                r.get(12)?,
+                r.get(13)?,
+                r.get(14)?,
+                r.get(15)?,
+                r.get(16)?,
+                r.get(17)?,
+                r.get(18)?,
+                r.get(19)?,
+                r.get(20)?,
+                r.get(21)?,
+                r.get(22)?,
+                r.get(23)?,
+                r.get(24)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    for row in sq_rows {
+        let snap: Value = serde_json::from_str(&row.8).unwrap_or(json!({}));
+        let mut kp_results = Vec::new();
+        let mut missed_kps = Vec::new();
+
+        if let Some(eval_id) = &row.12 {
+            let mut k_stmt = conn.prepare(
+                "SELECT kp_code, status FROM answer_knowledge_point_result WHERE answer_evaluation_id = ?1",
+            )?;
+            let k_rows = k_stmt.query_map(params![eval_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for (code, st) in k_rows.flatten() {
+                if st == "missed" {
+                    missed_kps.push(code.clone());
+                }
+                kp_results.push(json!({"kp_code": code, "status": st}));
+            }
+        }
+
+        if let (Some(outcome), Some(score)) = (&row.13, row.14) {
+            let qid = row
+                .2
+                .clone()
+                .unwrap_or_else(|| format!("ADHOC-{}", row.3));
+            let sub = snap["subtopic"].as_str().unwrap_or("general").to_string();
+            let lvl = snap["level"].as_i64().unwrap_or(row.7 as i64) as i32;
+            let qtype = snap["type"].as_str().unwrap_or("scenario").to_string();
+            history_records.push(AskedAnswerRecord {
+                question_id: qid,
+                topic_slug: row.1.clone(),
+                subtopic_slug: sub,
+                level: lvl,
+                question_type: qtype,
+                outcome: outcome.clone(),
+                score,
+                missed_kps,
+                memorization_flag: row.19.clone().unwrap_or_else(|| "none".into()),
+            });
+        }
+
+        let eval_obj = row.12.as_ref().map(|_| {
+            json!({
+                "outcome": row.13,
+                "score": row.14,
+                "practical_rating": row.15,
+                "problem_solving_rating": row.16,
+                "depth_rating": row.17,
+                "communication_rating": row.18,
+                "memorization_flag": row.19.clone().unwrap_or_else(|| "none".into()),
+                "twist_asked": row.20.unwrap_or(0) != 0,
+                "twist_passed": row.21.map(|x| x != 0),
+                "hints_used": row.22.unwrap_or(0),
+                "time_spent_sec": row.23.unwrap_or(0),
+                "notes": row.24.clone().unwrap_or_default(),
+                "kp_results": kp_results,
+            })
+        });
+
+        let step_notes: Vec<String> = serde_json::from_str(&row.10).unwrap_or_default();
+
+        asked_json.push(json!({
+            "session_question_id": row.0,
+            "topic_slug": row.1,
+            "question_id": row.2,
+            "display_order": row.3,
+            "origin": row.4,
+            "adhoc_question_en": row.5,
+            "adhoc_question_ar": row.6,
+            "adhoc_level": row.7,
+            "question": snap,
+            "revealed_steps": row.9,
+            "step_notes": step_notes,
+            "asked_at": row.11,
+            "evaluation": eval_obj
+        }));
+    }
+
+    // Determine active topic slug for adaptive engine
+    let current_topic_slug = asked_json
+        .last()
+        .and_then(|q| q["topic_slug"].as_str().map(|s| s.to_string()))
+        .filter(|slug| {
+            topic_cursors
+                .iter()
+                .any(|t| &t.topic_slug == slug && t.status == "open")
+        })
+        .or_else(|| {
+            topic_cursors
+                .iter()
+                .find(|t| t.status == "open")
+                .map(|t| t.topic_slug.clone())
+        })
+        .unwrap_or_else(|| "java-core".into());
+
+    let bank = load_all_questions_from_db(conn, false)?;
+    let adaptive: AdaptiveRecommendation = suggest_next(
+        &AdaptiveSessionState {
+            target_role,
+            current_topic_slug: current_topic_slug.clone(),
+            topics: topic_cursors,
+            history: history_records,
+        },
+        &bank,
+    );
+
+    let report_payload = compute_full_report(conn, session_id)?;
+
+    Ok(json!({
+        "session": header,
+        "current_topic_slug": current_topic_slug,
+        "topics": topics_json,
+        "questions": asked_json,
+        "adaptive": adaptive,
+        "live_scores": report_payload.scores
+    }))
+}
+
+async fn ask_session_question(
+    State(pool): State<DbPool>,
+    Path(session_id): Path<String>,
+    Json(req): Json<AskQuestionReq>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let order: i32 = conn.query_row(
+        "SELECT COALESCE(MAX(display_order), 0) + 1 FROM session_question WHERE session_id = ?1",
+        params![session_id],
+        |r| r.get(0),
+    )?;
+    let sq_id = new_id();
+    let now = now_iso();
+
+    if let Some(qid) = &req.question_id {
+        let all = load_all_questions_from_db(&conn, true)?;
+        let q = all
+            .into_iter()
+            .find(|x| &x.id == qid)
+            .ok_or_else(|| AppError::NotFound(format!("Question '{qid}' not found")))?;
+        let (topic_id, ver_id): (String, String) = conn.query_row(
+            "SELECT topic_id, current_version_id FROM question WHERE id = ?1",
+            params![qid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let snap = serde_json::to_string(&q)?;
+        let init_steps = if q.scenario_steps.is_empty() { 0 } else { 1 };
+        conn.execute(
+            "INSERT INTO session_question
+             (id, session_id, topic_id, question_id, question_version_id, display_order, origin, snapshot_json, revealed_steps, asked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                sq_id,
+                session_id,
+                topic_id,
+                qid,
+                ver_id,
+                order,
+                req.origin,
+                snap,
+                init_steps,
+                now
+            ],
+        )?;
+
+        // Ensure topic is present in session_topic so progress tracks it
+        conn.execute(
+            "INSERT OR IGNORE INTO session_topic
+             (id, session_id, topic_id, weight, start_level, current_level, ceiling_level, consecutive_failures, status, display_order)
+             VALUES (?1, ?2, ?3, 1.0, ?4, ?4, 0, 0, 'open', 99)",
+            params![new_id(), session_id, topic_id, q.level],
+        )?;
+    } else {
+        // Ad-hoc interviewer question
+        if req.adhoc_question_en.trim().is_empty() && req.adhoc_question_ar.trim().is_empty() {
+            return Err(AppError::Validation(
+                "Ad-hoc question requires EN or AR question text".into(),
+            ));
+        }
+        let t_slug = req
+            .topic_slug
+            .clone()
+            .unwrap_or_else(|| "java-core".to_string());
+        let topic_id: String = conn
+            .query_row(
+                "SELECT id FROM topic WHERE slug = ?1",
+                params![t_slug],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| "topic-java-core".into());
+
+        let en_txt = if req.adhoc_question_en.trim().is_empty() {
+            req.adhoc_question_ar.trim()
+        } else {
+            req.adhoc_question_en.trim()
+        };
+        let ar_txt = if req.adhoc_question_ar.trim().is_empty() {
+            req.adhoc_question_en.trim()
+        } else {
+            req.adhoc_question_ar.trim()
+        };
+
+        let snap = json!({
+            "id": format!("ADHOC-{order}"),
+            "topic": t_slug,
+            "subtopic": "adhoc",
+            "level": req.adhoc_level.clamp(1, 5),
+            "type": "scenario",
+            "en": {"question": en_txt, "scenario": "Ad-hoc interviewer question"},
+            "ar": {"question": ar_txt, "scenario": "سؤال فوري مخصص من المحاور"},
+            "knowledge_points": [],
+            "strong_indicators": [],
+            "weak_indicators": [],
+            "misconceptions": [],
+            "twist_probe": {"en": "", "ar": ""},
+            "hints": {"en": [], "ar": []},
+            "scenario_steps": []
+        });
+
+        conn.execute(
+            "INSERT INTO session_question
+             (id, session_id, topic_id, question_id, question_version_id, display_order, origin,
+              adhoc_question_en, adhoc_question_ar, adhoc_level, snapshot_json, asked_at)
+             VALUES (?1, ?2, ?3, NULL, NULL, ?4, 'adhoc', ?5, ?6, ?7, ?8, ?9)",
+            params![
+                sq_id,
+                session_id,
+                topic_id,
+                order,
+                en_txt,
+                ar_txt,
+                req.adhoc_level.clamp(1, 5),
+                snap.to_string(),
+                now
+            ],
+        )?;
+    }
+
+    let detail = build_session_detail(&conn, &session_id)?;
+    Ok(Json(detail))
+}
+
+async fn evaluate_session_question(
+    State(pool): State<DbPool>,
+    Path((session_id, sq_id)): Path<(String, String)>,
+    Json(req): Json<EvaluateAnswerReq>,
+) -> AppResult<Json<Value>> {
+    if !(1..=6).contains(&req.score) {
+        return Err(AppError::Validation("Score must be between 1 and 6".into()));
+    }
+    let mut conn = pool.conn.lock().unwrap();
+    let (topic_id, snap_str): (String, String) = conn
+        .query_row(
+            "SELECT topic_id, snapshot_json FROM session_question WHERE id = ?1 AND session_id = ?2",
+            params![sq_id, session_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| AppError::NotFound("Session question not found".into()))?;
+
+    let snap: Value = serde_json::from_str(&snap_str).unwrap_or(json!({}));
+    let q_level = snap["level"].as_i64().unwrap_or(2) as i32;
+
+    let mut memo_flag = req.memorization_flag.clone();
+    if req.outcome.eq_ignore_ascii_case("MEMORIZED") && memo_flag == "none" {
+        memo_flag = "suspected".into();
+    }
+
+    let tx = conn.transaction()?;
+    let now = now_iso();
+
+    let eval_id: String = match tx.query_row(
+        "SELECT id FROM answer_evaluation WHERE session_question_id = ?1",
+        params![sq_id],
+        |r| r.get(0),
+    ) {
+        Ok(existing_id) => {
+            tx.execute(
+                "UPDATE answer_evaluation
+                 SET outcome = ?1, score = ?2, practical_rating = ?3, problem_solving_rating = ?4,
+                     depth_rating = ?5, communication_rating = ?6, memorization_flag = ?7,
+                     twist_asked = ?8, twist_passed = ?9, hints_used = ?10, time_spent_sec = ?11,
+                     notes = ?12, evaluated_at = ?13
+                 WHERE id = ?14",
+                params![
+                    req.outcome.to_uppercase(),
+                    req.score,
+                    req.practical_rating,
+                    req.problem_solving_rating,
+                    req.depth_rating,
+                    req.communication_rating,
+                    memo_flag,
+                    i32::from(req.twist_asked),
+                    req.twist_passed.map(i32::from),
+                    req.hints_used,
+                    req.time_spent_sec,
+                    req.notes,
+                    now,
+                    existing_id
+                ],
+            )?;
+            tx.execute(
+                "DELETE FROM answer_knowledge_point_result WHERE answer_evaluation_id = ?1",
+                params![existing_id],
+            )?;
+            existing_id
+        }
+        Err(_) => {
+            let new_eval = new_id();
+            tx.execute(
+                "INSERT INTO answer_evaluation
+                 (id, session_question_id, outcome, score, practical_rating, problem_solving_rating,
+                  depth_rating, communication_rating, memorization_flag, twist_asked, twist_passed,
+                  hints_used, time_spent_sec, notes, evaluated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                params![
+                    new_eval,
+                    sq_id,
+                    req.outcome.to_uppercase(),
+                    req.score,
+                    req.practical_rating,
+                    req.problem_solving_rating,
+                    req.depth_rating,
+                    req.communication_rating,
+                    memo_flag,
+                    i32::from(req.twist_asked),
+                    req.twist_passed.map(i32::from),
+                    req.hints_used,
+                    req.time_spent_sec,
+                    req.notes,
+                    now
+                ],
+            )?;
+            new_eval
+        }
+    };
+
+    for kp in &req.kp_results {
+        tx.execute(
+            "INSERT INTO answer_knowledge_point_result (id, answer_evaluation_id, kp_code, status)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![new_id(), eval_id, kp.kp_code, kp.status],
+        )?;
+    }
+
+    // Update topic cursor ceiling, current_level, and consecutive_failures
+    if let Ok((cur_ceil, cur_fail)) = tx.query_row(
+        "SELECT ceiling_level, consecutive_failures FROM session_topic WHERE session_id = ?1 AND topic_id = ?2",
+        params![session_id, topic_id],
+        |r| Ok((r.get::<_, i32>(0)?, r.get::<_, i32>(1)?)),
+    ) {
+        let new_ceil = if req.score >= 4 {
+            cur_ceil.max(q_level)
+        } else {
+            cur_ceil
+        };
+        let is_fail = matches!(
+            req.outcome.to_uppercase().as_str(),
+            "INCORRECT" | "MEMORIZED" | "NO_ANSWER"
+        );
+        let new_fail = if is_fail { cur_fail + 1 } else { 0 };
+        let next_lvl = match req.outcome.to_uppercase().as_str() {
+            "EXCEPTIONAL" => if q_level < 4 { 4 } else { 5 },
+            "STRONG" | "CORRECT" => (q_level + 1).min(5),
+            "PARTIAL" => q_level,
+            _ => (q_level - 1).max(1),
+        };
+        tx.execute(
+            "UPDATE session_topic
+             SET ceiling_level = ?1, consecutive_failures = ?2, current_level = ?3
+             WHERE session_id = ?4 AND topic_id = ?5",
+            params![new_ceil, new_fail, next_lvl, session_id, topic_id],
+        )?;
+    }
+
+    tx.commit()?;
+    let detail = build_session_detail(&conn, &session_id)?;
+    Ok(Json(detail))
+}
+
+#[derive(Debug, Deserialize)]
+struct AutosaveNotesReq {
+    notes: String,
+    #[serde(default)]
+    elapsed_sec: Option<i32>,
+}
+
+async fn autosave_question_notes(
+    State(pool): State<DbPool>,
+    Path((session_id, sq_id)): Path<(String, String)>,
+    Json(req): Json<AutosaveNotesReq>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    if let Some(el) = req.elapsed_sec {
+        conn.execute(
+            "UPDATE interview_session SET elapsed_sec = ?1 WHERE id = ?2",
+            params![el, session_id],
+        )?;
+    }
+    let updated = conn.execute(
+        "UPDATE answer_evaluation SET notes = ?1 WHERE session_question_id = ?2",
+        params![req.notes, sq_id],
+    )?;
+    if updated == 0 {
+        // Store in interviewer_note if evaluation has not been submitted yet
+        conn.execute(
+            "INSERT INTO interviewer_note (id, session_id, note_text, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            params![new_id(), session_id, req.notes, now_iso()],
+        )?;
+    }
+    Ok(Json(json!({"saved": true, "updated_at": now_iso()})))
+}
+
+async fn update_incident_steps(
+    State(pool): State<DbPool>,
+    Path((session_id, sq_id)): Path<(String, String)>,
+    Json(req): Json<UpdateStepProgressReq>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    conn.execute(
+        "UPDATE session_question SET revealed_steps = ?1, step_notes_json = ?2
+         WHERE id = ?3 AND session_id = ?4",
+        params![
+            req.revealed_steps,
+            serde_json::to_string(&req.step_notes)?,
+            sq_id,
+            session_id
+        ],
+    )?;
+    let detail = build_session_detail(&conn, &session_id)?;
+    Ok(Json(detail))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateSessionTopicReq {
+    status: Option<String>,
+    current_level: Option<i32>,
+    feeling_score: Option<i32>,
+}
+
+async fn update_session_topic(
+    State(pool): State<DbPool>,
+    Path((session_id, topic_slug)): Path<(String, String)>,
+    Json(req): Json<UpdateSessionTopicReq>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let topic_id: String = conn
+        .query_row(
+            "SELECT id FROM topic WHERE slug = ?1",
+            params![topic_slug],
+            |r| r.get(0),
+        )
+        .map_err(|_| AppError::NotFound("Topic not found".into()))?;
+
+    if let Some(st) = &req.status {
+        conn.execute(
+            "UPDATE session_topic SET status = ?1 WHERE session_id = ?2 AND topic_id = ?3",
+            params![st, session_id, topic_id],
+        )?;
+    }
+    if let Some(lvl) = req.current_level {
+        conn.execute(
+            "UPDATE session_topic SET current_level = ?1 WHERE session_id = ?2 AND topic_id = ?3",
+            params![lvl.clamp(1, 5), session_id, topic_id],
+        )?;
+    }
+    if let Some(fs) = req.feeling_score {
+        conn.execute(
+            "UPDATE session_topic SET feeling_score = ?1 WHERE session_id = ?2 AND topic_id = ?3",
+            params![fs.clamp(1, 10), session_id, topic_id],
+        )?;
+    }
+
+    let detail = build_session_detail(&conn, &session_id)?;
+    Ok(Json(detail))
+}
+
+async fn get_business_assessment(
+    State(pool): State<DbPool>,
+    Path(session_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let res = conn.query_row(
+        "SELECT domain_slug, project_name, main_entity, candidate_role, stage_scores_json,
+                payment_checks_json, overall_score, confidence, notes, updated_at
+         FROM business_assessment WHERE session_id = ?1",
+        params![session_id],
+        |r| {
+            let st: String = r.get(4)?;
+            let pc: String = r.get(5)?;
+            Ok(json!({
+                "exists": true,
+                "domain_slug": r.get::<_, String>(0)?,
+                "project_name": r.get::<_, String>(1)?,
+                "main_entity": r.get::<_, String>(2)?,
+                "candidate_role": r.get::<_, String>(3)?,
+                "stage_scores": serde_json::from_str::<Value>(&st).unwrap_or(json!({})),
+                "payment_checks": serde_json::from_str::<Value>(&pc).unwrap_or(json!({})),
+                "overall_score": r.get::<_, Option<f64>>(6)?,
+                "confidence": r.get::<_, String>(7)?,
+                "notes": r.get::<_, String>(8)?,
+                "updated_at": r.get::<_, String>(9)?,
+            }))
+        },
+    );
+    match res {
+        Ok(v) => Ok(Json(v)),
+        Err(_) => Ok(Json(json!({"exists": false}))),
+    }
+}
+
+async fn save_business_assessment(
+    State(pool): State<DbPool>,
+    Path(session_id): Path<String>,
+    Json(req): Json<SaveBusinessAssessmentReq>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let mut all_scores: Vec<i32> = req
+        .stage_scores
+        .values()
+        .copied()
+        .filter(|v| (1..=6).contains(v))
+        .collect();
+    all_scores.extend(
+        req.payment_checks
+            .values()
+            .copied()
+            .filter(|v| (1..=6).contains(v)),
+    );
+
+    let overall = if all_scores.is_empty() {
+        None
+    } else {
+        let sum: i32 = all_scores.iter().sum();
+        Some(((sum as f64 / all_scores.len() as f64) * 100.0).round() / 100.0)
+    };
+    let confidence = if all_scores.len() >= 5 {
+        "high"
+    } else if all_scores.len() >= 3 {
+        "medium"
+    } else {
+        "low"
+    };
+
+    let dom_id: Option<String> = conn
+        .query_row(
+            "SELECT id FROM domain_template WHERE slug = ?1",
+            params![req.domain_slug],
+            |r| r.get(0),
+        )
+        .ok();
+    let now = now_iso();
+
+    conn.execute(
+        "INSERT INTO business_assessment
+         (id, session_id, domain_template_id, domain_slug, project_name, main_entity, candidate_role,
+          stage_scores_json, payment_checks_json, overall_score, confidence, notes, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ON CONFLICT(session_id) DO UPDATE SET
+           domain_template_id = excluded.domain_template_id,
+           domain_slug = excluded.domain_slug,
+           project_name = excluded.project_name,
+           main_entity = excluded.main_entity,
+           candidate_role = excluded.candidate_role,
+           stage_scores_json = excluded.stage_scores_json,
+           payment_checks_json = excluded.payment_checks_json,
+           overall_score = excluded.overall_score,
+           confidence = excluded.confidence,
+           notes = excluded.notes,
+           updated_at = excluded.updated_at",
+        params![
+            new_id(),
+            session_id,
+            dom_id,
+            req.domain_slug,
+            req.project_name,
+            req.main_entity,
+            req.candidate_role,
+            serde_json::to_string(&req.stage_scores)?,
+            serde_json::to_string(&req.payment_checks)?,
+            overall,
+            confidence,
+            req.notes,
+            now
+        ],
+    )?;
+
+    Ok(Json(json!({
+        "overall_score": overall,
+        "confidence": confidence,
+        "updated_at": now
+    })))
+}
+
+async fn get_sysdesign_assessment(
+    State(pool): State<DbPool>,
+    Path(session_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let res = conn.query_row(
+        "SELECT scenario_title, rubric_scores_json, leadership_scores_json, system_design_score, leadership_score, notes, updated_at
+         FROM system_design_assessment WHERE session_id = ?1",
+        params![session_id],
+        |r| {
+            let rj: String = r.get(1)?;
+            let lj: String = r.get(2)?;
+            Ok(json!({
+                "exists": true,
+                "scenario_title": r.get::<_, String>(0)?,
+                "rubric_scores": serde_json::from_str::<Value>(&rj).unwrap_or(json!({})),
+                "leadership_scores": serde_json::from_str::<Value>(&lj).unwrap_or(json!({})),
+                "system_design_score": r.get::<_, Option<f64>>(3)?,
+                "leadership_score": r.get::<_, Option<f64>>(4)?,
+                "notes": r.get::<_, String>(5)?,
+                "updated_at": r.get::<_, String>(6)?,
+            }))
+        },
+    );
+    match res {
+        Ok(v) => Ok(Json(v)),
+        Err(_) => Ok(Json(json!({"exists": false}))),
+    }
+}
+
+async fn save_sysdesign_assessment(
+    State(pool): State<DbPool>,
+    Path(session_id): Path<String>,
+    Json(req): Json<SaveSystemDesignReq>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let calc_mean = |m: &BTreeMap<String, i32>| -> Option<f64> {
+        let vals: Vec<i32> = m.values().copied().filter(|v| (1..=6).contains(v)).collect();
+        if vals.is_empty() {
+            None
+        } else {
+            let s: i32 = vals.iter().sum();
+            Some(((s as f64 / vals.len() as f64) * 100.0).round() / 100.0)
+        }
+    };
+    let sd_score = calc_mean(&req.rubric_scores);
+    let lead_score = calc_mean(&req.leadership_scores);
+    let now = now_iso();
+
+    conn.execute(
+        "INSERT INTO system_design_assessment
+         (id, session_id, scenario_title, rubric_scores_json, leadership_scores_json, system_design_score, leadership_score, notes, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(session_id) DO UPDATE SET
+           scenario_title = excluded.scenario_title,
+           rubric_scores_json = excluded.rubric_scores_json,
+           leadership_scores_json = excluded.leadership_scores_json,
+           system_design_score = excluded.system_design_score,
+           leadership_score = excluded.leadership_score,
+           notes = excluded.notes,
+           updated_at = excluded.updated_at",
+        params![
+            new_id(),
+            session_id,
+            req.scenario_title,
+            serde_json::to_string(&req.rubric_scores)?,
+            serde_json::to_string(&req.leadership_scores)?,
+            sd_score,
+            lead_score,
+            req.notes,
+            now
+        ],
+    )?;
+
+    Ok(Json(json!({
+        "system_design_score": sd_score,
+        "leadership_score": lead_score,
+        "updated_at": now
+    })))
+}
+
+async fn save_session_wrapup(
+    State(pool): State<DbPool>,
+    Path(session_id): Path<String>,
+    Json(req): Json<SaveSessionWrapupReq>,
+) -> AppResult<Json<Value>> {
+    if !req.final_recommendation.trim().is_empty() && req.final_rationale.trim().is_empty() {
+        return Err(AppError::Validation(
+            "Written rationale is mandatory when choosing a Final Recommendation".into(),
+        ));
+    }
+    if let Some(f) = req.feeling_score {
+        if !(1..=10).contains(&f) {
+            return Err(AppError::Validation(
+                "Interviewer Feeling Score must be between 1 and 10".into(),
+            ));
+        }
+    }
+    let conn = pool.conn.lock().unwrap();
+    let status = req.status.unwrap_or_else(|| {
+        if req.final_recommendation.trim().is_empty() {
+            "active".into()
+        } else {
+            "completed".into()
+        }
+    });
+    let completed_at = if status == "completed" {
+        Some(now_iso())
+    } else {
+        None
+    };
+
+    conn.execute(
+        "UPDATE interview_session
+         SET feeling_score = COALESCE(?1, feeling_score),
+             final_recommendation = ?2,
+             final_rationale = ?3,
+             elapsed_sec = COALESCE(?4, elapsed_sec),
+             status = ?5,
+             completed_at = COALESCE(?6, completed_at)
+         WHERE id = ?7",
+        params![
+            req.feeling_score,
+            req.final_recommendation.trim(),
+            req.final_rationale.trim(),
+            req.elapsed_sec,
+            status,
+            completed_at,
+            session_id
+        ],
+    )?;
+
+    let report = compute_full_report(&conn, &session_id)?;
+    conn.execute(
+        "UPDATE interview_session SET recommended_role_level = ?1 WHERE id = ?2",
+        params![report.scores.recommended_role_level, session_id],
+    )?;
+
+    // Save immutable score_snapshot
+    conn.execute(
+        "INSERT INTO score_snapshot
+         (id, session_id, technical_score, business_score, system_design_score, leadership_score,
+          problem_solving_score, communication_score, payload_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            new_id(),
+            session_id,
+            report.scores.technical_overall,
+            report.scores.business_understanding,
+            report.scores.system_design,
+            report.scores.leadership,
+            report.scores.problem_solving,
+            report.scores.communication_separate,
+            serde_json::to_string(&report.scores)?,
+            now_iso()
+        ],
+    )?;
+
+    Ok(Json(json!(report)))
+}
+
+async fn get_session_report(
+    State(pool): State<DbPool>,
+    Path(session_id): Path<String>,
+) -> AppResult<Json<FullReportPayload>> {
+    let conn = pool.conn.lock().unwrap();
+    let payload = compute_full_report(&conn, &session_id)?;
+    Ok(Json(payload))
+}
+
+#[derive(Debug, Deserialize)]
+struct ReportExportQuery {
+    #[serde(default = "default_md")]
+    format: String, // md | html | json | csv
+    #[serde(default = "default_en")]
+    lang: String, // en | ar
+}
+fn default_md() -> String {
+    "md".into()
+}
+fn default_en() -> String {
+    "en".into()
+}
+
+async fn export_session_report(
+    State(pool): State<DbPool>,
+    Path(session_id): Path<String>,
+    Query(q): Query<ReportExportQuery>,
+) -> AppResult<impl IntoResponse> {
+    let conn = pool.conn.lock().unwrap();
+    let payload = compute_full_report(&conn, &session_id)?;
+
+    let (mime, ext, content) = match q.format.to_lowercase().as_str() {
+        "html" => (
+            "text/html; charset=utf-8",
+            "html",
+            render_html_report(&payload, &q.lang),
+        ),
+        "json" => (
+            "application/json; charset=utf-8",
+            "json",
+            serde_json::to_string_pretty(&payload)?,
+        ),
+        "csv" => (
+            "text/csv; charset=utf-8",
+            "csv",
+            render_csv_report(&payload)?,
+        ),
+        _ => (
+            "text/markdown; charset=utf-8",
+            "md",
+            render_markdown_report(&payload, &q.lang),
+        ),
+    };
+
+    conn.execute(
+        "INSERT INTO report_export (id, session_id, format, lang, content, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![new_id(), session_id, ext, q.lang, content, now_iso()],
+    )?;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, mime.parse().unwrap());
+    if ext != "html" {
+        headers.insert(
+            header::CONTENT_DISPOSITION,
+            format!(
+                "attachment; filename=\"interview-report-{}-{}.{ext}\"",
+                &payload.session_id[..8.min(payload.session_id.len())],
+                q.lang
+            )
+            .parse()
+            .unwrap(),
+        );
+    }
+    Ok((StatusCode::OK, headers, content))
+}
+
+fn compute_full_report(conn: &Connection, session_id: &str) -> AppResult<FullReportPayload> {
+    let (cand_name, target_role, started_at, completed_at, elapsed_sec, feeling, rec, rat): (
+        String,
+        String,
+        String,
+        Option<String>,
+        i32,
+        Option<i32>,
+        String,
+        String,
+    ) = conn
+        .query_row(
+            "SELECT c.display_name, s.target_role, s.started_at, s.completed_at, s.elapsed_sec,
+                    s.feeling_score, s.final_recommendation, s.final_rationale
+             FROM interview_session s
+             JOIN candidate c ON c.id = s.candidate_id
+             WHERE s.id = ?1",
+            params![session_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
+        )
+        .map_err(|_| AppError::NotFound(format!("Session '{session_id}' not found")))?;
+
+    let settings_map = load_settings_map(conn)?;
+    let thresholds = ScoringThresholds::from_map(&settings_map);
+
+    let mut topic_weights: BTreeMap<String, (String, String, f64)> = BTreeMap::new();
+    let mut t_stmt = conn.prepare(
+        "SELECT t.slug, t.name_en, t.name_ar, st.weight
+         FROM session_topic st JOIN topic t ON t.id = st.topic_id
+         WHERE st.session_id = ?1 ORDER BY st.display_order",
+    )?;
+    for row in t_stmt
+        .query_map(params![session_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, f64>(3)?,
+            ))
+        })?
+        .flatten()
+    {
+        topic_weights.insert(row.0, (row.1, row.2, row.3));
+    }
+
+    let mut a_stmt = conn.prepare(
+        "SELECT ae.id, COALESCE(sq.question_id, 'ADHOC-' || sq.display_order),
+                t.slug, t.name_en, t.name_ar, sq.snapshot_json,
+                ae.outcome, ae.score, ae.practical_rating, ae.problem_solving_rating,
+                ae.depth_rating, ae.communication_rating, ae.memorization_flag,
+                ae.twist_asked, ae.twist_passed, ae.notes
+         FROM session_question sq
+         JOIN topic t ON t.id = sq.topic_id
+         JOIN answer_evaluation ae ON ae.session_question_id = sq.id
+         WHERE sq.session_id = ?1
+         ORDER BY sq.display_order ASC",
+    )?;
+
+    let raw_answers: Vec<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        i32,
+        Option<i32>,
+        Option<i32>,
+        Option<i32>,
+        Option<i32>,
+        String,
+        bool,
+        Option<bool>,
+        String,
+    )> = a_stmt
+        .query_map(params![session_id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+                r.get(11)?,
+                r.get(12)?,
+                r.get::<_, i32>(13)? != 0,
+                r.get::<_, Option<i32>>(14)?.map(|x| x != 0),
+                r.get(15)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut answers = Vec::with_capacity(raw_answers.len());
+    for row in raw_answers {
+        let snap: Value = serde_json::from_str(&row.5).unwrap_or(json!({}));
+        let mut k_stmt = conn.prepare(
+            "SELECT kp_code FROM answer_knowledge_point_result
+             WHERE answer_evaluation_id = ?1 AND status = 'missed'",
+        )?;
+        let missed: Vec<String> = k_stmt
+            .query_map(params![row.0], |r| r.get(0))?
+            .filter_map(|r| r.ok())
+            .collect();
+
+        answers.push(ScoredAnswerInput {
+            question_id: row.1,
+            question_en: snap["en"]["question"].as_str().unwrap_or("").to_string(),
+            question_ar: snap["ar"]["question"].as_str().unwrap_or("").to_string(),
+            topic_slug: row.2,
+            topic_name_en: row.3,
+            topic_name_ar: row.4,
+            subtopic_slug: snap["subtopic"].as_str().unwrap_or("general").to_string(),
+            level: snap["level"].as_i64().unwrap_or(2) as i32,
+            outcome: row.6,
+            score: row.7,
+            practical_rating: row.8,
+            problem_solving_rating: row.9,
+            depth_rating: row.10,
+            communication_rating: row.11,
+            memorization_flag: row.12,
+            twist_asked: row.13,
+            twist_passed: row.14,
+            missed_kps: missed,
+            notes: row.15,
+        });
+    }
+
+    let (biz_mod, business_notes) = match conn.query_row(
+        "SELECT overall_score, confidence, notes FROM business_assessment WHERE session_id = ?1",
+        params![session_id],
+        |r| {
+            Ok((
+                r.get::<_, Option<f64>>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        },
+    ) {
+        Ok((Some(s), c, n)) => (Some((s, c)), n),
+        Ok((None, _, n)) => (None, n),
+        Err(_) => (None, String::new()),
+    };
+
+    let (sd_mod, lead_mod, sysdesign_notes) = match conn.query_row(
+        "SELECT system_design_score, leadership_score, notes FROM system_design_assessment WHERE session_id = ?1",
+        params![session_id],
+        |r| {
+            Ok((
+                r.get::<_, Option<f64>>(0)?,
+                r.get::<_, Option<f64>>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        },
+    ) {
+        Ok((sd, ld, n)) => (sd, ld, n),
+        Err(_) => (None, None, String::new()),
+    };
+
+    let scores = compute_session_scores(
+        &answers,
+        &topic_weights,
+        biz_mod,
+        sd_mod,
+        lead_mod,
+        feeling,
+        &rec,
+        &thresholds,
+    );
+
+    Ok(FullReportPayload {
+        session_id: session_id.to_string(),
+        candidate_name: cand_name,
+        target_role,
+        started_at,
+        completed_at,
+        elapsed_sec,
+        final_recommendation: rec,
+        final_rationale: rat,
+        scores,
+        answers,
+        business_notes,
+        sysdesign_notes,
+    })
+}
+
+async fn get_settings(State(pool): State<DbPool>) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let settings = load_settings_map(&conn)?;
+    Ok(Json(json!({
+        "settings": settings,
+        "formulas": {
+            "topic_score": "Plain unweighted mean of demonstrated answer scores in topic: sum(score_i)/n, displayed alongside Ceiling (max level with score >= 4).",
+            "technical_overall": "Role-weighted mean of technical topic scores: sum(weight_t * mean_t) / sum(weight_t). Communication and Feeling Score are NEVER included.",
+            "confidence_high": "n >= confidence_high_min_answers across >= confidence_high_min_levels distinct levels, 0 memorization flags, and max(score)-min(score) <= confidence_high_max_spread.",
+            "confidence_low": "n <= confidence_low_max_answers OR any unresolved memorization flag.",
+            "divergence_notice": "Triggered neutrally when (Feeling >= divergence_high_feeling AND Technical < divergence_low_tech) OR (Feeling <= divergence_low_feeling AND Technical > divergence_high_tech)."
+        }
+    })))
+}
+
+async fn update_settings(
+    State(pool): State<DbPool>,
+    Json(map): Json<BTreeMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let now = now_iso();
+    for (k, v) in &map {
+        conn.execute(
+            "INSERT INTO app_setting (setting_key, setting_value, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at",
+            params![k, v, now],
+        )?;
+    }
+    Ok(Json(json!({"updated": map.len()})))
+}
+
+fn load_settings_map(conn: &Connection) -> AppResult<BTreeMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT setting_key, setting_value FROM app_setting")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut map = BTreeMap::new();
+    for r in rows.flatten() {
+        map.insert(r.0, r.1);
+    }
+    Ok(map)
+}
+
+fn sanitize_slug(s: &str) -> String {
+    s.trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|x| !x.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+#[allow(dead_code)]
+#[derive(Serialize)]
+struct DummyKeep;

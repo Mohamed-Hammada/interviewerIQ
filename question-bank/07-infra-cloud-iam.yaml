@@ -1,0 +1,241 @@
+topic: infra-cloud
+questions:
+  - id: NET-TCP-L2-01
+    topic: networking
+    subtopic: tcp-http-tls
+    level: 2
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "A Java service creates a new `HttpClient` / TLS connection per outbound call to a partner API instead of pooling keep-alive connections, adding 180 ms to every request and exhausting ephemeral ports (`TIME_WAIT`). Walk through the TCP + TLS handshake cost and how HTTP/1.1 keep-alive vs HTTP/2 multiplexing changes this."
+      scenario: "Outbound connection churn and port exhaustion on a payment gateway adapter."
+    ar:
+      question: "تنشئ خدمة Java اتصال TCP/TLS جديداً في كل طلب خارجي لشريك الدفع بدلاً من إعادة استخدام الاتصالات، مما أضاف 180ms لكل طلب واستنزف المنافذ المؤقتة (`TIME_WAIT`). اشرح تكلفة مصافحة TCP + TLS والفرق بين HTTP/1.1 Keep-Alive و HTTP/2 Multiplexing."
+      scenario: "استنزاف المنافذ وارتفاع الكمون بسبب فتح اتصالات جديدة باستمرار."
+    knowledge_points:
+      - {id: kp-tcp-tls-rtt, text: "TCP 3-way SYN/SYN-ACK/ACK (1 RTT) + TLS 1.3 (1 RTT) / TLS 1.2 (2 RTTs) + CPU crypto cost"}
+      - {id: kp-keepalive-http2, text: "Connection pool Keep-Alive reuses sockets; HTTP/2 multiplexes concurrent streams over one TCP/TLS connection without HTTP/1.1 head-of-line stream blocking"}
+    strong_indicators:
+      - "Counts RTTs for TCP + TLS 1.2/1.3, explains `TIME_WAIT` ephemeral port exhaustion, and configures pooled client with explicit connect/read/idle timeouts"
+    weak_indicators:
+      - "Confuses TCP with UDP or sets Linux `tcp_tw_recycle` hacks instead of fixing connection pooling"
+    twist_probe:
+      en: "Your partner rotates their IP behind DNS (TTL 60s), yet your long-lived JVM keeps sending traffic to the old dead IP for hours! Why did Java do that?"
+      ar: "غيّر الشريك عنوان الـ IP خلف DNS (بقيمة TTL = 60s)، لكن تطبيق Java استمر في الإرسال إلى الـ IP القديم لساعات! لماذا يتصرف JVM هكذا؟"
+    links:
+      easier: []
+      harder: [NET-TCP-L3-02]
+    evaluation_criteria:
+      - "Knows JVM `networkaddress.cache.ttl` security property (historically infinite under SecurityManager or 30s default, plus pooled HTTP connections staying pinned past DNS TTL without max connection lifetime)"
+
+  - id: NET-TCP-L3-02
+    topic: networking
+    subtopic: tcp-http-tls
+    level: 3
+    type: troubleshooting
+    roles: [senior, lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "Clients intermittently receive `502 Bad Gateway` from Nginx / AWS ALB in front of Spring Boot Tomcat pods under moderate traffic, while Tomcat logs zero errors! Diagnose the classic keep-alive race condition between Load Balancer and Backend."
+      scenario: "Mysterious 502 spikes with clean application error logs."
+    ar:
+      question: "يتلقى العملاء خطأ `502 Bad Gateway` بشكل متقطع من موازن الحمل (ALB / Nginx) أمام خوادم Spring Boot، بينما لا تظهر أي أخطاء في سجلات Tomcat! شخّص سباق مهلة Keep-Alive الشهير بين موازن الحمل والخادم."
+      scenario: "أخطاء 502 متقطعة دون أي استثناء داخل التطبيق."
+    knowledge_points:
+      - {id: kp-keepalive-race, text: "Backend server.tomcat.keep-alive-timeout <= ALB idle_timeout causes Tomcat to send FIN right as ALB forwards a new HTTP request"}
+      - {id: kp-timeout-hierarchy, text: "Backend keep-alive timeout MUST be strictly greater than Load Balancer idle timeout (e.g., ALB 60s -> Tomcat 65s+)"}
+    strong_indicators:
+      - "Identifies TCP `FIN` vs in-flight request race and sets backend keep-alive timeout > LB idle timeout"
+    weak_indicators:
+      - "Blames DNS or increases pod CPU/RAM blindly without checking socket lifecycle"
+    twist_probe:
+      en: "Compare Layer 4 (NLB) vs Layer 7 (ALB/Envoy) load balancing when traffic is gRPC over long-lived HTTP/2 connections."
+      ar: "قارن بين موازن حمل Layer 4 وموازن Layer 7 عندما تكون الزيارات مبنية على gRPC فوق اتصالات HTTP/2 طويلة الأمد."
+    links:
+      easier: [NET-TCP-L2-01]
+      harder: []
+    evaluation_criteria:
+      - "Explains that L4 connection-level balancing pins all multiplexed HTTP/2 gRPC calls from one client onto a single pod, requiring L7 per-request HTTP/2 balancing"
+
+  - id: K8S-POD-L2-01
+    topic: docker-kubernetes
+    subtopic: containers-k8s
+    level: 2
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "A developer configures a Kubernetes **Liveness Probe** pointing to `/actuator/health`, which checks PostgreSQL and an external SMS vendor. When the SMS vendor blinks for 15 seconds, Kubernetes restarts all 10 Java pods simultaneously, causing a 4-minute total outage! What went wrong?"
+      scenario: "Self-inflicted cascading restart outage in Kubernetes."
+    ar:
+      question: "وجّه مطور فحص **Liveness Probe** في Kubernetes إلى `/actuator/health` الذي يفحص قاعدة البيانات ومزود رسائل SMS خارجي. عندما تعطل مزود SMS لمدة 15 ثانية، أعاد Kubernetes تشغيل جميع الـ 10 Pods معاً وتوقف النظام 4 دقائق! ما الخطأ المعماري هنا؟"
+      scenario: "توقف شامل بسبب إعادة تشغيل جماعية للحاويات."
+    knowledge_points:
+      - {id: kp-liveness-vs-readiness, text: "Liveness checks ONLY if local JVM is wedged (restart helps); Readiness gates Service traffic; Startup probe covers slow JVM warm-up"}
+      - {id: kp-external-deps-in-probes, text: "Never include external optional dependencies in Liveness (and be careful even in Readiness to avoid removing all endpoints at once)"}
+    strong_indicators:
+      - "Separates `startupProbe`, `/actuator/health/liveness`, and `/actuator/health/readiness`, keeping external dependencies out of liveness"
+    weak_indicators:
+      - "Just increases `initialDelaySeconds` to 180s while keeping SMS check inside `livenessProbe`"
+    twist_probe:
+      en: "During rolling deployments, pods still drop ~15 in-flight HTTP requests right as Kubernetes terminates old pods. Walk through the exact Kubernetes termination sequence to achieve zero dropped requests."
+      ar: "أثناء النشر المتدرج (Rolling Update) يفشل حوالي 15 طلباً جارياً لحظة إيقاف الـ Pod القديم. اشرح تسلسل الإيقاف الدقيق لتحقيق Zero-Downtime حقيقي."
+    links:
+      easier: []
+      harder: [K8S-POD-L3-02]
+    evaluation_criteria:
+      - "Explains asynchronous EndpointSlice removal vs `SIGTERM` race: add small `preStop` sleep (`5s`), enable Spring `server.shutdown=graceful`, and align `terminationGracePeriodSeconds`"
+
+  - id: K8S-POD-L3-02
+    topic: docker-kubernetes
+    subtopic: containers-k8s
+    level: 3
+    type: scenario
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "Review a Java `Dockerfile` that runs `FROM maven:3.9`, builds inside the runtime image, runs as `root`, and launches `CMD java -jar app.jar` via shell form. Why is the image 950 MB, insecure, and ignoring `SIGTERM`?"
+      scenario: "Hardening a production Java 21 container image."
+    ar:
+      question: "راجع ملف `Dockerfile` يبني التطبيق ويشغله داخل صورة `maven:3.9` كاملة، ويعمل بصلاحية `root`، ويستخدم الصيغة النصية `CMD java -jar app.jar`. لماذا الصورة بحجم 950MB وغير آمنة وتتجاهل إشارة `SIGTERM`؟"
+      scenario: "تحسين أمان وحجم واستجابة حاويات Java 21."
+    knowledge_points:
+      - {id: kp-multistage-jre, text: "Multi-stage build (or Spring Boot layered jar / jlink JRE) + non-root USER drops build tools & shrinks attack surface"}
+      - {id: kp-exec-pid1, text: "Shell form wraps java under `/bin/sh -c` as PID 1, swallowing SIGTERM; use exec form `ENTRYPOINT [\"java\", ...]`"}
+    strong_indicators:
+      - "Applies multi-stage JRE/layered-jar build, non-root `USER`, read-only root filesystem, and exec-form `ENTRYPOINT` so JVM receives `SIGTERM`"
+    weak_indicators:
+      - "Only mentions Alpine Linux without noticing PID 1 signal forwarding or running as root"
+    twist_probe:
+      en: "In Kubernetes, a pod exits with code `137` (`OOMKilled`) vs `CrashLoopBackOff` with exit code `1`. How do your first 3 `kubectl` diagnostic commands differ between the two?"
+      ar: "انتهى Pod برمز الخروج `137` (`OOMKilled`) وآخر في `CrashLoopBackOff` برمز `1`. كيف تختلف أول 3 أوامر `kubectl` للتشخيص بين الحالتين؟"
+    links:
+      easier: [K8S-POD-L2-01]
+      harder: []
+    evaluation_criteria:
+      - "Uses `kubectl describe pod` (Last State / Events / limits) + `kubectl logs --previous`, distinguishing Linux cgroup SIGKILL (128+9=137) from JVM startup exception (1)"
+
+  - id: AWS-CLD-L3-01
+    topic: aws
+    subtopic: sqs-sns-cloudwatch
+    level: 3
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "An AWS SQS consumer processes video-invoice jobs that take 75 seconds, while the queue's **Visibility Timeout** is left at the 30-second default. Describe the exact production failure this causes, and design a fan-out architecture when `PaymentCompleted` must trigger 4 independent services."
+      scenario: "Duplicate job execution on AWS SQS and event fan-out design."
+    ar:
+      question: "تستغرق معالجة رسالة من AWS SQS حوالي 75 ثانية، بينما تُرك `Visibility Timeout` عند القيمة الافتراضية 30 ثانية. صف الخلل الدقيق الذي سيحدث في الإنتاج، وصمم معمارية التوزيع عندما يحتاج حدث `PaymentCompleted` لإشعار 4 خدمات مستقلة."
+      scenario: "تكرار تنفيذ المهام على SQS وتصميم التوزيع بـ SNS + SQS."
+    knowledge_points:
+      - {id: kp-visibility-timeout, text: "At 30s SQS makes the message visible again while Worker 1 is still running, causing parallel duplicate execution & Redrive DLQ churn; set visibility >= 6x avg processing or extend via ChangeMessageVisibility"}
+      - {id: kp-sns-sqs-fanout, text: "Publish once to SNS Topic -> fan-out to 4 dedicated SQS queues (each with its own DLQ and IAM role)"}
+    strong_indicators:
+      - "Explains 30s reappear race + `maxReceiveCount` premature DLQ poisoning, and designs **SNS -> multiple SQS queues + per-queue DLQ + CloudWatch `ApproximateNumberOfMessagesVisible` alarm**"
+    weak_indicators:
+      - "Has 4 distinct services poll the SAME single SQS queue hoping each gets a copy (competing consumers steals messages!)"
+    twist_probe:
+      en: "How should the ECS Task / EKS Pod running on AWS authenticate to SQS, S3, and Secrets Manager — and why are long-lived `AWS_ACCESS_KEY_ID` environment variables forbidden?"
+      ar: "كيف يجب أن توثّق حاوية ECS أو EKS هويتها للوصول إلى SQS و S3 و Secrets Manager، ولماذا يُمنع وضع مفاتيح `AWS_ACCESS_KEY_ID` الثابتة في متغيرات البيئة؟"
+    links:
+      easier: []
+      harder: [AWS-CLD-L4-02]
+    evaluation_criteria:
+      - "Uses IAM Roles for Tasks / EKS Pod Identity (IRSA) issuing short-lived STS credentials with least-privilege resource ARNs"
+
+  - id: AWS-CLD-L4-02
+    topic: aws
+    subtopic: compute-iam-vpc
+    level: 4
+    type: scenario
+    roles: [senior, lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "Design a production AWS VPC & RDS PostgreSQL topology for a PCI-DSS payment microservice: public vs private subnets, ALB, NAT vs VPC Endpoints for S3/SQS/Secrets Manager, Multi-AZ RDS failover behavior, and JDBC failover tuning."
+      scenario: "Cloud network & database high-availability review on AWS."
+    ar:
+      question: "صمم بنية AWS VPC و RDS PostgreSQL لخدمة مدفوعات حساسة: الشبكات العامة والخاصة، موازن الحمل ALB، متى تستخدم VPC Endpoints بدلاً من NAT Gateway، وسلوك Multi-AZ Failover مع ضبط سائق JDBC في Java."
+      scenario: "تصميم الشبكة والتوافرية العالية على AWS."
+    knowledge_points:
+      - {id: kp-vpc-isolation, text: "ALB in public subnets -> ECS/EKS in private app subnets -> RDS Multi-AZ in isolated DB subnets restricted by Security Group references"}
+      - {id: kp-vpc-endpoints-rds, text: "Gateway/Interface VPC Endpoints keep S3/SQS/Secrets traffic private & avoid NAT per-GB fees; tune DNS TTL & HikariCP validation for ~30-60s RDS failover"}
+    strong_indicators:
+      - "Chains Security Group IDs (`ALB-SG -> App-SG -> RDS-SG`), uses VPC Endpoints to cut NAT cost/exposure, and tunes JVM DNS cache TTL (`<= 5s`) + AWS JDBC Wrapper / HikariCP socket timeouts for fast Multi-AZ cutover"
+    weak_indicators:
+      - "Places RDS or app pods in public subnets with `0.0.0.0/0` or assumes Multi-AZ Read Replicas automatically absorb writes"
+    twist_probe:
+      en: "Your service reads immediately after writing (`POST /transfer` -> redirect `GET /transfer/{id}` routed to an RDS Read Replica) and returns `404 Not Found`! Why, and how do you handle read-your-own-writes consistency?"
+      ar: "ينفذ المستخدم تحويلاً ثم يُحوّل فوراً لصفحة التفاصيل التي تقرأ من Read Replica فيظهر له `404 Not Found`! لماذا، وكيف تضمن اتساق Read-Your-Own-Writes؟"
+    links:
+      easier: [AWS-CLD-L3-01]
+      harder: []
+    evaluation_criteria:
+      - "Accounts for asynchronous replication lag by routing critical post-mutation reads to the Primary writer (or pinning session/LSN token for a short window)"
+
+  - id: OBS-MET-L3-01
+    topic: observability
+    subtopic: metrics-logs-traces
+    level: 3
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "Customers complain checkout is timing out, yet your Grafana dashboard showing **average response time** (`avg`) looks completely healthy at 110 ms! Also, a developer added `userId` as a Prometheus metric label and Prometheus RAM exploded. Explain both mistakes."
+      scenario: "Blind observability dashboards and Prometheus cardinality explosion."
+    ar:
+      question: "يشتكي العملاء من بطء شديد في الدفع، بينما لوحة Grafana التي تعرض **متوسط زمن الاستجابة (`avg`)** تبدو خضراء عند 110ms! وفي الوقت نفسه أضاف مطور `userId` كـ Label في Prometheus فانفجرت ذاكرة خادم المراقبة. اشرح الخطأين."
+      scenario: "عمى لوحات المراقبة وانفجار الـ Cardinality في Prometheus."
+    knowledge_points:
+      - {id: kp-percentiles-histograms, text: "Averages hide tail latency; measure p95/p99 via Micrometer/Prometheus Histograms (histogram_quantile) and SLI error budgets"}
+      - {id: kp-high-cardinality, text: "Prometheus creates one time-series per unique label combination; high-cardinality IDs (userId, orderId) belong in structured logs (Loki) & trace spans (Tempo/OTel), never metric labels"}
+    strong_indicators:
+      - "Replaces averages with `p95`/`p99` histograms + SLI/SLO burn-rate alerts, strips unbounded labels from Prometheus, and correlates Metrics -> Logs -> Traces via OpenTelemetry `traceId` in MDC"
+    weak_indicators:
+      - "Averages pre-calculated client percentiles across pods (mathematically invalid!) or logs unstructured multi-line text without correlation IDs"
+    twist_probe:
+      en: "Why is averaging `p99` values across 10 pods (`avg(p99_per_pod)`) mathematically wrong in PromQL, and what must each pod export instead?"
+      ar: "لماذا يُعد حساب متوسط قيم `p99` المحسوبة مسبقاً عبر 10 حاويات خطأً رياضياً في PromQL، وماذا يجب أن تصدّر كل حاوية بدلاً من ذلك؟"
+    links:
+      easier: []
+      harder: [LEAD-INC-L4-02]
+    evaluation_criteria:
+      - "Percentiles cannot be averaged; export cumulative histogram buckets (`_bucket{le=...}`) and aggregate with `sum by (le) (rate(...))` inside `histogram_quantile(0.99, ...)`"
+
+  - id: IAM-OIDC-L3-01
+    topic: iam
+    subtopic: oauth-oidc-jwt
+    level: 3
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: new
+    en:
+      question: "A microservice validates incoming Keycloak JWTs by Base64-decoding the payload and checking `exp` and `roles`, skipping signature & `aud`/`iss` checks 'for speed'. Demonstrate how an attacker compromises it, and explain how immediate user revocation works when JWT access tokens are stateless."
+      scenario: "Critical authentication vulnerability in an API resource server."
+    ar:
+      question: "تقوم خدمة بفك ترميز Base64 لـ JWT القادم من Keycloak وفحص `exp` و `roles` فقط دون التحقق من التوقيع أو `iss` و `aud` 'لتسريع الأداء'. وضّح كيف يخترق المهاجم الخدمة فوراً، وكيف تعالج إيقاف مستخدم مطرود فوراً رغم أن JWT غير متتبع للحالة."
+      scenario: "ثغرة حرجة في التحقق من التوكن وإلغاء الجلسات."
+    knowledge_points:
+      - {id: kp-jwt-verification, text: "Verify cryptographic signature against JWKS (pinning asymmetric RS256/ES256 algorithms), plus iss, aud, exp, nbf"}
+      - {id: kp-revocation-strategy, text: "Short-lived Access Tokens (2-5 min) + rotated Refresh Tokens at Keycloak + BFF / Redis deny-list or token introspection for high-value actions"}
+    strong_indicators:
+      - "Crafts forged admin JWT / cross-client token substitution (`aud` confusion), enforces Spring Security OAuth2 Resource Server JWKS caching, and balances short access-token TTLs with revocation events/BFF"
+    weak_indicators:
+      - "Thinks Base64-encoded JWT payloads are encrypted secrets, or stores 30-day JWTs in browser `localStorage`"
+    twist_probe:
+      en: "Compare **Authorization Code + PKCE** (for a web/mobile user) vs **Client Credentials** (for a nightly settlement job calling Ledger API). What happens if someone uses Client Credentials from a mobile app binary?"
+      ar: "قارن بين تدفق **Authorization Code + PKCE** للمستخدمين وتدفق **Client Credentials** للخدمات الخلفية. ماذا يحدث لو وضع مطور `client_secret` داخل تطبيق الجوال؟"
+    links:
+      easier: []
+      harder: []
+    evaluation_criteria:
+      - "Public mobile binaries cannot keep secrets (`client_secret` extracted in minutes -> full API impersonation); mobile/SPA apps are public clients requiring Authorization Code + PKCE"

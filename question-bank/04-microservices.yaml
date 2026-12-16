@@ -1,0 +1,156 @@
+topic: microservices
+questions:
+  - id: MS-API-L1-01
+    topic: microservices
+    subtopic: rest-api
+    level: 1
+    type: scenario
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: musula.md
+    en:
+      question: "Design HTTP endpoints, verbs, and status codes for an Order API supporting: list orders, view one order, create order, update shipping address, cancel order, and purge test order. Which operations are naturally safe vs idempotent?"
+      scenario: "Designing v1 REST contract for an e-commerce service."
+    ar:
+      question: "صمم نقاط النهاية والأفعال (HTTP Verbs) ورموز الحالة لواجهة طلبات تشمل: عرض الطلبات، جلب طلب، إنشاء طلب، تعديل عنوان الشحن، إلغاء طلب، وحذف بيانات اختبار. أي العمليات تعتبر Safe وأيها Idempotent؟"
+      scenario: "تصميم عقد REST لخدمة طلبات."
+    knowledge_points:
+      - {id: kp-http-semantics, text: "GET 200 (safe), POST 201 + Location (non-idempotent by default), PUT/PATCH address, POST /cancel or state PATCH, DELETE 204 (idempotent)"}
+      - {id: kp-safe-vs-idempotent, text: "Safe = read-only; Idempotent = N identical calls have same server state effect as 1 call"}
+    strong_indicators:
+      - "Distinguishes Safe (`GET`) from Idempotent (`PUT`, `DELETE`) and returns `201 Created` with `Location` header on `POST`"
+    weak_indicators:
+      - "Uses `GET /deleteOrder?id=5` or `POST` for every read/write action with `200 OK`"
+    twist_probe:
+      en: "An Envoy reverse proxy sees a connection reset mid-response. Which of your endpoints can Envoy safely auto-retry out of the box without extra headers, and which one MUST NOT be blindly retried?"
+      ar: "انقطع الاتصال فجأة أمام Reverse Proxy. أي من نقاط النهاية السابقة يمكن للـ Proxy إعادة محاولتها تلقائياً بأمان دون ترويسات إضافية، وأيها لا يجوز إعادته عشوائياً؟"
+    links:
+      easier: []
+      harder: [MS-API-L2-02, MS-API-L3-04]
+    evaluation_criteria:
+      - "Allows automatic proxy retries on `GET` (and `PUT`/`DELETE` if idempotent) while requiring `Idempotency-Key` before retrying `POST`"
+
+  - id: MS-API-L2-02
+    topic: microservices
+    subtopic: rest-api
+    level: 2
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: musula.md
+    en:
+      question: "A mobile app updates customer profiles via `PUT /customers/{id}` sending its cached object, and accidentally wipes out a new `loyaltyTier` field added by the web portal. Also, two support agents overwrite each other's edits. Fix both problems."
+      scenario: "Lost updates and field erasure between mobile v1 and web portal."
+    ar:
+      question: "يرسل تطبيق الجوال `PUT /customers/{id}` بالنسخة المخزنة لديه، فيمسح بالخطأ حقلاً جديداً `loyaltyTier` أضافته بوابة الويب. كما يمسح موظفا دعم تعديلات بعضهما عند العمل في نفس اللحظة. كيف تعالج المشكلتين؟"
+      scenario: "فقدان التحديثات ومسح الحقول بين الجوال والويب."
+    knowledge_points:
+      - {id: kp-patch-partial, text: "Use PATCH (JSON Merge Patch) or intent-specific sub-resources instead of full-replacement PUT"}
+      - {id: kp-etag-optimistic, text: "Prevent lost updates via ETag + If-Match returning 412 Precondition Failed / 409 Conflict"}
+    strong_indicators:
+      - "Combines partial `PATCH` / command sub-resources with optimistic concurrency (`ETag` / `If-Match` -> `412`)"
+    weak_indicators:
+      - "Only says 'PATCH is partial, PUT is full' with no solution for two concurrent support agents"
+    twist_probe:
+      en: "Mobile v1 is still used by 35% of active customers and you need to rename `phone` to `phoneNumber` in JSON responses. How do you ship this with zero broken clients and know when `phone` can finally be deleted?"
+      ar: "لا يزال 35% من المستخدمين على النسخة القديمة من الجوال، وتريد تغيير الحقل `phone` إلى `phoneNumber`. كيف تنفذ ذلك دون كسر أي عميل وكيف تعرف متى يمكنك حذف الحقل القديم بأمان؟"
+    links:
+      easier: [MS-API-L1-01]
+      harder: [MS-API-L3-04]
+    evaluation_criteria:
+      - "Applies Expand-and-Contract (emit both fields + deprecation header + client version telemetry before removal)"
+
+  - id: MS-API-L3-04
+    topic: microservices
+    subtopic: rest-api
+    level: 3
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: nigeria.md
+    en:
+      question: "Mobile calls `POST /payments`, hits a 5-second read timeout over 4G, and retries. Some customers are charged twice across your 6 Kubernetes pods. Design an airtight server-side idempotency mechanism."
+      scenario: "Double-debit customer complaints under flaky mobile networks."
+    ar:
+      question: "يستدعي تطبيق الجوال `POST /payments` وتنتهي مهلة القراءة فيعيد المحاولة، فتُخصم المبالغ مرتين لبعض العملاء عبر 6 نسخ Pods في الإنتاج. صمم آلية Idempotency محكمة من جهة الخادم."
+      scenario: "خصم مالي مزدوج بسبب إعادة المحاولة على شبكات الجوال."
+    knowledge_points:
+      - {id: kp-idempotency-key-db, text: "Client-generated UUID Idempotency-Key persisted atomically with UNIQUE(merchant_id, key)"}
+      - {id: kp-payload-fingerprint, text: "Compare request payload hash; reject reused key with different amount/recipient (422/409)"}
+      - {id: kp-inflight-lock, text: "Handle concurrent duplicate in-flight requests via INSERT state=IN_PROGRESS unique constraint"}
+    strong_indicators:
+      - "Uses atomic DB `INSERT` with `UNIQUE(actor_id, idempotency_key)`, request hash validation, stored response replay, and explicit `IN_PROGRESS` handling"
+    weak_indicators:
+      - "Suggests 'disable the Pay button in UI' or storing keys in a local `HashMap` inside one pod"
+    misconceptions:
+      - "Thinks UI button disabling or non-atomic `if (!exists) insert()` protects multi-pod retries"
+    twist_probe:
+      en: "Two identical packets with the same `Idempotency-Key` arrive within 1 millisecond on Pod A and Pod B before Pod A finishes calling Visa. What exact status/behavior should Pod B return?"
+      ar: "وصل طلبان متطابقان بنفس `Idempotency-Key` في نفس الميلي ثانية إلى Pod A و Pod B قبل أن ينهي Pod A الاتصال بشبكة البطاقات. ماذا يحدث في Pod B وماذا يُرجع للعميل؟"
+    links:
+      easier: [MS-API-L2-02]
+      harder: [MS-PAT-L4-05]
+    evaluation_criteria:
+      - "Pod B hits UNIQUE constraint seeing `IN_PROGRESS` and returns `409 Conflict` (with Retry-After) or awaits completion rather than issuing a second Visa call"
+
+  - id: MS-PAT-L3-03
+    topic: microservices
+    subtopic: resilience-saga
+    level: 3
+    type: troubleshooting
+    roles: [backend, senior, lead, architect]
+    status: draft
+    source: musula.md
+    en:
+      question: "`OrderService` saves an order in PostgreSQL and then calls `kafkaTemplate.send(\"order-created\", event)` inside `@Transactional`. In production, you observe BOTH lost events (order in DB, no Kafka message) AND phantom events (Kafka message consumed, order rolled back). Explain both failure modes and the fix."
+      scenario: "Dual-write inconsistency between PostgreSQL and Kafka."
+    ar:
+      question: "تحفظ `OrderService` الطلب في PostgreSQL ثم تستدعي `kafkaTemplate.send` داخل `@Transactional`. في الإنتاج ظهرت حالتان: طلبات محفوظة بدون رسالة Kafka، ورسائل Kafka وصلت بينما الطلب عمل Rollback! اشرح الحالتين والحل الهندسي."
+      scenario: "تضارب البيانات بسبب الكتابة المزدوجة Dual-Write بين قاعدة البيانات و Kafka."
+    knowledge_points:
+      - {id: kp-dual-write, text: "DB commit and Kafka network send are not atomic (crash after commit loses event; send before commit emits rolled-back data)"}
+      - {id: kp-transactional-outbox, text: "Transactional Outbox table written in same local DB transaction + CDC (Debezium) or polling relay + idempotent consumer"}
+    strong_indicators:
+      - "Explains both dual-write failure windows and solves with **Transactional Outbox** + at-least-once relay + idempotent consumers (and clearly distinguishes this from Event Sourcing)"
+    weak_indicators:
+      - "Wraps `kafkaTemplate.send` in try/catch or confuses Kafka messaging with Event Sourcing"
+    misconceptions:
+      - "Calls publishing events to Kafka 'Event Sourcing'"
+    twist_probe:
+      en: "Because the Outbox relay guarantees at-least-once publishing, `InventoryService` may receive `OrderCreated(orderId=99)` twice if the relay crashes before marking `published=true`. How does `InventoryService` prevent reserving stock twice?"
+      ar: "بما أن ناقل الـ Outbox يضمن التسليم على الأقل مرة (At-least-once)، قد تستقبل `InventoryService` حدث `OrderCreated(99)` مرتين. كيف تمنع خصم المخزون مرتين؟"
+    links:
+      easier: [MS-API-L2-02]
+      harder: [MS-PAT-L4-05]
+    evaluation_criteria:
+      - "Inserts `event_id` / `order_id` into a `processed_events` / reservation unique key inside the consumer's local DB transaction"
+
+  - id: MS-PAT-L4-05
+    topic: microservices
+    subtopic: resilience-saga
+    level: 4
+    type: failure-mode
+    roles: [senior, lead, architect]
+    status: draft
+    source: musula.md
+    en:
+      question: "Service A calls Service B calls Service C synchronously. Service C slows down from 30 ms to 8 seconds. Service A has a 3-attempt immediate retry and no circuit breaker. Trace the cascading collapse across the cluster and design the resilience defense."
+      scenario: "Cluster-wide thread exhaustion and retry storm."
+    ar:
+      question: "تستدعي الخدمة A الخدمة B ثم C بشكل متزامن. تباطأت C من 30ms إلى 8 ثوانٍ، ولدى A إعادة محاولة فورية 3 مرات بدون Circuit Breaker. تتبع كيف ينهار العنقود بالكامل وصمم منظومة الحماية."
+      scenario: "عاصفة إعادة محاولات واستنزاف خيوط المعالجة عبر الخدمات."
+    knowledge_points:
+      - {id: kp-retry-storm, text: "Immediate retries multiply load 3x on an already dying downstream, exhausting thread/connection pools upstream"}
+      - {id: kp-resilience-layers, text: "Tight deadline/timeout budgets + Circuit Breaker (Resilience4j) + Bulkhead isolation + jittered exponential backoff + retry budgets"}
+    strong_indicators:
+      - "Quantifies retry amplification (3x * N hops), enforces caller timeout > downstream timeout discipline, adds Bulkheads so one slow dependency cannot sink unrelated endpoints, and uses Circuit Breaker fast-fail"
+    weak_indicators:
+      - "Just says 'add Resilience4j `@CircuitBreaker`' while keeping aggressive synchronous retries without timeouts or bulkheads"
+    twist_probe:
+      en: "Your multi-step checkout (Reserve Stock -> Charge Card -> Issue Voucher) uses a Choreography Saga, and now spans 6 services with tangled cyclic compensation events. When do you switch from Choreography to Orchestration, and what happens if a Compensation step itself fails?"
+      ar: "عملية الشراء الموزعة تستخدم Saga تفاعلية (Choreography) بين 6 خدمات وتعقدت مسارات التعويض. متى تنتقل إلى Orchestration، وماذا تفعل إذا فشلت خطوة التعويض (Compensation) نفسها؟"
+    links:
+      easier: [MS-PAT-L3-03]
+      harder: []
+    evaluation_criteria:
+      - "Switches to stateful Saga Orchestrator for complex multi-step visibility, makes compensations idempotent & retriable, and routes permanent compensation failures to an alerted ops reconciliation queue"
