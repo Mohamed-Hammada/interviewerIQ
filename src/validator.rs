@@ -88,6 +88,11 @@ pub fn validate_bank(questions: &[QuestionSpec], check_external_ids: Option<&Has
         if q.weak_indicators.is_empty() {
             errors.push(format!("[{id}] Must define at least one weak_indicator"));
         }
+        if q.hints.en.is_empty() || q.hints.ar.is_empty() {
+            warnings.push(format!(
+                "[{id}] Missing bilingual interviewer coaching hints (hints.en / hints.ar)"
+            ));
+        }
 
         if q.level >= 2 {
             if q.twist_probe.en.trim().is_empty() || q.twist_probe.ar.trim().is_empty() {

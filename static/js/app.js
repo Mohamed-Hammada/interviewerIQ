@@ -17,6 +17,7 @@ const state = {
   timerHandle: null,
   autosaveHandle: null,
   evalDraft: null,
+  cheatTab: "all", // all | answer | hints
 };
 
 function t(key) {
@@ -594,8 +595,8 @@ function paintCockpit() {
         ${curSq ? renderActiveQuestionCard(curSq) : renderEmptyQuestionCard()}
       </div>
 
-      <!-- RIGHT: Evaluation Controls & Deterministic Suggestions -->
-      <div style="display:flex;flex-direction:column;gap:18px;">
+      <!-- RIGHT: Sticky Evaluation Dock & Deterministic Suggestions -->
+      <div class="cockpit-side">
         ${curSq ? renderEvaluationPanel(curSq) : ""}
         <div class="panel">
           <div class="panel-header">
@@ -620,6 +621,62 @@ function renderEmptyQuestionCard() {
       <button class="btn btn-primary" onclick="openManualPickerModal()">❖ ${esc(t("btn_pick_manual"))}</button>
     </div>`;
 }
+
+function getInteractionPlaybook(qType, isAr) {
+  const typeCueEn = {
+    troubleshooting: "Ask for hypotheses first, then ask which exact command, log, or metric proves each hypothesis before jumping to fixes.",
+    "code-reading": "Let the candidate trace the snippet line-by-line out loud; stay quiet when they pause and watch if they catch subtle runtime bugs.",
+    "trade-off": "Challenge their first choice by changing one scale or consistency constraint — strong engineers name when NOT to use their pick.",
+    "failure-mode": "Push them to trace the exact blast radius step-by-step when the dependency hangs or crashes mid-flight.",
+    "staged-incident": "Do NOT reveal the next clue early! Ask what they check first and log their conclusion before clicking 'Reveal Next Clue'.",
+    "teach-back": "Play the role of a curious junior developer — ask naive 'Wait, why?' follow-ups to test whether they truly own the mental model.",
+    experience: "Listen for 'I' vs 'We' — gently ask which exact class, query, or production bug THEY personally authored and fixed.",
+    scenario: "Ask them to map concepts directly to the scenario rather than reciting textbook definitions.",
+  };
+  const typeCueAr = {
+    troubleshooting: "اطلب منه الفرضيات أولاً، ثم اسأله عن الأمر أو السجل أو المقياس الذي يثبت كل فرضية قبل القفز للحل.",
+    "code-reading": "دع المرشح يتتبع الكود سطراً بسطر بصوت عالٍ؛ لا تقاطعه وراقب هل يلتقط أخطاء وقت التشغيل الدقيقة.",
+    "trade-off": "تحدّ اختياره الأول بتغيير قيد واحد في الحمل أو الاتساق — المهندس الحقيقي يعرف متى لا يستخدم أداته المفضلة.",
+    "failure-mode": "اطلب منه تتبع نطاق الأثر خطوة بخطوة لحظة تعطل أو بطء الخدمة التابعة في منتصف العملية.",
+    "staged-incident": "لا تكشف الدليل التالي مبكراً! اسأله ماذا يفحص أولاً وسجّل استنتاجه قبل الضغط على 'Reveal Next Clue'.",
+    "teach-back": "تقمّص دور مطور مبتدئ واسأل 'لماذا؟' لتتأكد أنه يفهم الآلية بعمق ولا يردد تعريفاً محفوظاً.",
+    experience: "انتبه لـ 'أنا' مقابل 'نحن' — اسأله بلطف عن الجزء أو الاستعلام أو الخطأ الذي كتبه وأصلحه بنفسه.",
+    scenario: "اطلب منه ربط المفاهيم مباشرة بالسيناريو المطروح بدلاً من سرد تعريفات نظرية عامة.",
+  };
+
+  if (isAr) {
+    return [
+      { title: "1. اطرح السيناريو واصمت 5–10 ثوانٍ", body: typeCueAr[qType] || typeCueAr.scenario },
+      { title: "2. اسأل 'لماذا؟' (آلية العمل)", body: "إذا ذكر مصطلحاً (مثل volatile أو Outbox)، اسأله: 'اشرح لي ما يحدث داخلياً خطوة بخطوة'." },
+      { title: "3. وجّهه بالتلميحات عند التعثر", body: "إذا توقف لأكثر من 30 ثانية، قدّم التلميح رقم 1 أدناه واضغط (+1 تلميح) دون قراءة الإجابة النموذجية." },
+      { title: "4. اختبره بسؤال Twist والتحقق", body: "اطرح سؤال الالتفاف (Twist) ثم اسأله: 'ما الأداة أو المقياس الذي يؤكد ذلك في الإنتاج؟'" },
+    ];
+  }
+  return [
+    { title: "1. Present & Pause (5–10s)", body: typeCueEn[qType] || typeCueEn.scenario },
+    { title: "2. Probe the Mechanism (WHY)", body: "If they name a buzzword (e.g., volatile, Outbox), ask: 'Walk me through what happens under the hood step by step.'" },
+    { title: "3. Nudge with Hints if Stuck", body: "If stalled >30s, share Hint #1 below and click (+1 Hint). Never read the Answer Key aloud." },
+    { title: "4. Deliver Twist & Verify", body: "Ask the Twist Probe, then verify: 'What command, metric, or log confirms this in production?'" },
+  ];
+}
+
+window.recordHintUsed = function () {
+  if (!state.evalDraft) return;
+  syncDraftFromDom();
+  state.evalDraft.hints_used = (state.evalDraft.hints_used || 0) + 1;
+  paintCockpit();
+  toast(
+    state.uiLang === "ar"
+      ? `تم تسجيل استخدام تلميح (المجموع: ${state.evalDraft.hints_used})`
+      : `Logged hint used (Total: ${state.evalDraft.hints_used})`
+  );
+};
+
+window.setCheatTab = function (tab) {
+  syncDraftFromDom();
+  state.cheatTab = tab;
+  paintCockpit();
+};
 
 function renderActiveQuestionCard(sq) {
   const q = sq.question;
@@ -698,8 +755,45 @@ function renderActiveQuestionCard(sq) {
     .concat((q.misconceptions || []).map((m) => `Misconception: ${m}`))
     .map((x) => `<li>${formatCodeInline(x)}</li>`)
     .join("");
-  const hintsList = ((q.hints && (state.uiLang === "ar" && q.hints.ar && q.hints.ar.length ? q.hints.ar : q.hints.en)) || [])
-    .map((h) => `<li>${formatCodeInline(h)}</li>`)
+  const isArUi = state.uiLang === "ar";
+  const kpAnswerList = (q.knowledge_points || [])
+    .map((k) => `<li><code dir="ltr">${esc(k.id)}</code> — ${formatCodeInline(k.text)}</li>`)
+    .join("");
+  const criteriaList = (q.evaluation_criteria || [])
+    .map((c) => `<li>${formatCodeInline(c)}</li>`)
+    .join("");
+
+  const rawHintsEn = (q.hints && q.hints.en) || [];
+  const rawHintsAr = (q.hints && q.hints.ar) || [];
+  const activeHints =
+    state.qMode === "ar"
+      ? rawHintsAr.length ? rawHintsAr : rawHintsEn
+      : state.qMode === "en"
+        ? rawHintsEn.length ? rawHintsEn : rawHintsAr
+        : isArUi
+          ? rawHintsAr.length ? rawHintsAr : rawHintsEn
+          : rawHintsEn.length ? rawHintsEn : rawHintsAr;
+
+  const hintsRowsHtml = activeHints
+    .map(
+      (h, idx) => `
+      <div class="hint-row">
+        <div><strong>#${idx + 1}:</strong> ${formatCodeInline(h)}</div>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="recordHintUsed()" title="${isArUi ? "سجّل أنك أعطيت هذا التلميح للمرشح" : "Log that you gave this hint to the candidate"}">
+          ${isArUi ? "+1 تلميح" : "+1 Hint"}
+        </button>
+      </div>`
+    )
+    .join("");
+
+  const playbookHtml = getInteractionPlaybook(q.type, isArUi)
+    .map(
+      (step) => `
+      <div class="playbook-step">
+        <strong>${esc(step.title)}</strong>
+        <div>${esc(step.body)}</div>
+      </div>`
+    )
     .join("");
 
   return `
@@ -749,30 +843,75 @@ function renderActiveQuestionCard(sq) {
       ${stagedHtml}
       ${twistHtml}
 
-      <!-- Collapsible Interviewer-Only Guidance -->
-      <details open style="margin-block-start:18px;">
-        <summary style="cursor:pointer;font-weight:700;color:var(--accent);margin-bottom:10px;">
-          🔍 ${state.uiLang === "ar" ? "دليل المحاور السري (مؤشرات الفهم مقابل الحفظ)" : "Interviewer-Only Guidance (Understanding vs Memorization)"}
-        </summary>
-        <div class="grid-2">
-          <div class="lang-box" style="border-inline-start:3px solid var(--emerald);">
-            <strong style="color:var(--emerald)">✓ ${esc(t("strong_title"))}</strong>
-            <ul style="margin:8px 0 0;padding-inline-start:18px;font-size:13px;">${strongList || "<li>Explains causal mechanism and verification steps</li>"}</ul>
-          </div>
-          <div class="lang-box" style="border-inline-start:3px solid var(--rose);">
-            <strong style="color:var(--rose)">⚑ ${esc(t("weak_title"))}</strong>
-            <ul style="margin:8px 0 0;padding-inline-start:18px;font-size:13px;">${weakList || "<li>Recites textbook definition without trade-offs</li>"}</ul>
-          </div>
+      <!-- Tabbed Interviewer-Only Cheat Sheet (Hidden in Candidate View) -->
+      <div style="margin-block-start:18px;">
+        <div class="cheat-tabs" role="tablist">
+          <button type="button" class="cheat-tab ${state.cheatTab === "all" ? "active" : ""}" onclick="setCheatTab('all')">
+            ${isArUi ? "الكل (دليل المحاور)" : "All Guidance"}
+          </button>
+          <button type="button" class="cheat-tab ${state.cheatTab === "answer" ? "active" : ""}" onclick="setCheatTab('answer')">
+            ✅ ${isArUi ? "الإجابة الصحيحة و Twist" : "Answer Key & Indicators"}
+          </button>
+          <button type="button" class="cheat-tab ${state.cheatTab === "hints" ? "active" : ""}" onclick="setCheatTab('hints')">
+            💡 ${isArUi ? `التلميحات وكيف تتفاعل (${activeHints.length})` : `Hints & How to Interact (${activeHints.length})`}
+          </button>
         </div>
+
         ${
-          hintsList
-            ? `<div class="lang-box" style="margin-top:10px;">
-                <strong>💡 Coaching Hints (Record if used):</strong>
-                <ul style="margin:6px 0 0;padding-inline-start:18px;font-size:13px;">${hintsList}</ul>
-              </div>`
+          state.cheatTab === "all" || state.cheatTab === "answer"
+            ? `<!-- 1. Expected Correct Answer & Twist Key -->
+               <div class="answer-key-box">
+                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                   <strong style="color:var(--emerald)">✅ ${isArUi ? "مفتاح الإجابة الصحيحة المتوقعة وإجابة الـ Twist (للمحاور فقط — لا تقرأه حرفياً)" : "Expected Correct Answer & Twist Key (Interviewer Reference — Never Read Aloud)"}</strong>
+                 </div>
+                 ${
+                   kpAnswerList
+                     ? `<div style="font-size:12.5px;font-weight:700;margin-top:4px;">${isArUi ? "عناصر الإجابة الصحيحة الأساسية:" : "Core Correct Answer Outline:"}</div>
+                        <ul style="margin:4px 0 8px;padding-inline-start:18px;font-size:13px;">${kpAnswerList}</ul>`
+                     : ""
+                 }
+                 ${
+                   criteriaList
+                     ? `<div style="font-size:12.5px;font-weight:700;color:var(--amber);">${isArUi ? "إجابة سؤال الـ Twist ومعيار الاجتياز:" : "Expected Twist Answer & Passing Criteria:"}</div>
+                        <ul style="margin:4px 0 0;padding-inline-start:18px;font-size:13px;">${criteriaList}</ul>`
+                     : ""
+                 }
+               </div>
+
+               <!-- 2. Strong vs Weak Indicators -->
+               <div class="grid-2" style="margin-bottom:12px;">
+                 <div class="lang-box" style="border-inline-start:3px solid var(--emerald);">
+                   <strong style="color:var(--emerald)">✓ ${esc(t("strong_title"))}</strong>
+                   <ul style="margin:8px 0 0;padding-inline-start:18px;font-size:13px;">${strongList || "<li>Explains causal mechanism and verification steps</li>"}</ul>
+                 </div>
+                 <div class="lang-box" style="border-inline-start:3px solid var(--rose);">
+                   <strong style="color:var(--rose)">⚑ ${esc(t("weak_title"))}</strong>
+                   <ul style="margin:8px 0 0;padding-inline-start:18px;font-size:13px;">${weakList || "<li>Recites textbook definition without trade-offs</li>"}</ul>
+                 </div>
+               </div>`
             : ""
         }
-      </details>
+
+        ${
+          state.cheatTab === "all" || state.cheatTab === "hints"
+            ? `<!-- 3. Question-Specific Coaching Hints + How to Interact Playbook -->
+               <div class="playbook-box">
+                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+                   <strong style="color:var(--accent)">💡 ${isArUi ? "تلميحات توجيه المرشح (إذا تعثر) وكيف تتفاعل معه" : "Coaching Hints (If Candidate Stalls) & How to Interact"}</strong>
+                   <span class="badge badge-topic">${isArUi ? `التلميحات المستخدمة: ${state.evalDraft.hints_used}` : `Hints Used: ${state.evalDraft.hints_used}`}</span>
+                 </div>
+                 ${
+                   hintsRowsHtml ||
+                   `<div class="hint-row"><div>${isArUi ? "اطلب من المرشح تتبع الحالة خطوة بخطوة وتسمية الأداة التي سيتحقق بها في الإنتاج." : "Ask the candidate to trace the failure step-by-step and name the exact production tool/metric they would inspect."}</div><button type="button" class="btn btn-sm btn-ghost" onclick="recordHintUsed()">+1 Hint</button></div>`
+                 }
+                 <div style="font-size:12px;font-weight:700;margin-top:12px;color:var(--text-secondary);">
+                   🧭 ${isArUi ? `دليل التفاعل مع المرشح (نمط السؤال: ${q.type}):` : `How to Interact with the Candidate (${q.type} flow):`}
+                 </div>
+                 <div class="playbook-steps">${playbookHtml}</div>
+               </div>`
+            : ""
+        }
+      </div>
     </div>
   `;
 }
@@ -799,13 +938,14 @@ function renderEvaluationPanel(sq) {
     .join("");
 
   const scoreBtns = [1, 2, 3, 4, 5, 6]
-    .map(
-      (n) => `
-      <button type="button" class="choice-btn score-btn ${ed.score === n ? "selected" : ""}"
+    .map((n) => {
+      const tone = n <= 2 ? "score-low" : n === 3 ? "score-mid" : n >= 5 ? "score-high" : "";
+      return `
+      <button type="button" class="choice-btn score-btn ${tone} ${ed.score === n ? "selected" : ""}"
               data-score="${n}" title="${esc(window.SCORE_LABELS[state.uiLang][n])}">
         ${esc(window.SCORE_LABELS[state.uiLang][n])}
-      </button>`
-    )
+      </button>`;
+    })
     .join("");
 
   const kpRows = (q.knowledge_points || [])
@@ -1644,6 +1784,9 @@ async function renderQuestionBank(initialFilter = {}) {
           </td>
           <td>
             <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <button class="btn btn-sm btn-primary" onclick="openQuestionGuideModal('${esc(q.id)}')" title="View Expected Answer Key, Twist Answer &amp; Coaching Hints">
+                ${state.uiLang === "ar" ? "💡 الإجابة والتلميحات" : "💡 Guide"}
+              </button>
               ${
                 q.status !== "reviewed"
                   ? `<button class="btn btn-sm btn-success" onclick="markReviewed('${esc(q.id)}')" title="One-click Mark Reviewed">✓ Review</button>`
@@ -1673,6 +1816,66 @@ async function renderQuestionBank(initialFilter = {}) {
   );
   loadList();
 }
+
+window.openQuestionGuideModal = async function (id) {
+  const q = await api(`/api/questions/${encodeURIComponent(id)}`);
+  const ar = state.uiLang === "ar";
+  const kps = (q.knowledge_points || [])
+    .map((k) => `<li><code dir="ltr">${esc(k.id)}</code> — ${formatCodeInline(k.text)}</li>`)
+    .join("");
+  const crit = (q.evaluation_criteria || []).map((c) => `<li>${formatCodeInline(c)}</li>`).join("");
+  const strong = (q.strong_indicators || []).map((x) => `<li>${formatCodeInline(x)}</li>`).join("");
+  const weak = (q.weak_indicators || [])
+    .concat((q.misconceptions || []).map((m) => `Misconception: ${m}`))
+    .map((x) => `<li>${formatCodeInline(x)}</li>`)
+    .join("");
+  const hints = ((ar ? q.hints?.ar : q.hints?.en) || q.hints?.en || [])
+    .map((h, i) => `<div class="hint-row"><div><strong>#${i + 1}:</strong> ${formatCodeInline(h)}</div></div>`)
+    .join("");
+  const steps = getInteractionPlaybook(q.type, ar)
+    .map((s) => `<div class="playbook-step"><strong>${esc(s.title)}</strong><div>${esc(s.body)}</div></div>`)
+    .join("");
+
+  openModal(
+    `${q.id} — ${ar ? "دليل المحاور والإجابة الصحيحة والتلميحات" : "Interviewer Guide, Answer Key & Hints"}`,
+    `
+    <div class="bilingual-grid" style="margin-bottom:14px;">
+      <div class="lang-box" lang="en" dir="ltr">
+        <span class="lang-tag">English (LTR)</span>
+        <p style="margin:0;font-weight:600;">${formatCodeInline(q.en.question)}</p>
+      </div>
+      <div class="lang-box" lang="ar" dir="rtl">
+        <span class="lang-tag">العربية (RTL)</span>
+        <p style="margin:0;font-weight:600;">${formatCodeInline(q.ar.question)}</p>
+      </div>
+    </div>
+
+    <div class="answer-key-box">
+      <strong style="color:var(--emerald)">✅ ${ar ? "مفتاح الإجابة الصحيحة المتوقعة وإجابة الـ Twist" : "Expected Correct Answer & Twist Key"}</strong>
+      <ul style="margin:6px 0 8px;padding-inline-start:18px;font-size:13.2px;">${kps}</ul>
+      ${q.twist_probe?.en ? `<div style="font-size:13px;margin-bottom:6px;"><strong>⚡ Twist:</strong> ${formatCodeInline(ar && q.twist_probe.ar ? q.twist_probe.ar : q.twist_probe.en)}</div>` : ""}
+      ${crit ? `<div style="font-size:12.5px;font-weight:700;color:var(--amber);">${ar ? "إجابة الـ Twist ومعيار الاجتياز:" : "Expected Twist Answer & Passing Criteria:"}</div><ul style="margin:4px 0 0;padding-inline-start:18px;font-size:13px;">${crit}</ul>` : ""}
+    </div>
+
+    <div class="grid-2" style="margin-bottom:12px;">
+      <div class="lang-box" style="border-inline-start:3px solid var(--emerald);">
+        <strong style="color:var(--emerald)">✓ ${esc(t("strong_title"))}</strong>
+        <ul style="margin:6px 0 0;padding-inline-start:18px;font-size:13px;">${strong}</ul>
+      </div>
+      <div class="lang-box" style="border-inline-start:3px solid var(--rose);">
+        <strong style="color:var(--rose)">⚑ ${esc(t("weak_title"))}</strong>
+        <ul style="margin:6px 0 0;padding-inline-start:18px;font-size:13px;">${weak}</ul>
+      </div>
+    </div>
+
+    <div class="playbook-box">
+      <strong style="color:var(--accent)">💡 ${ar ? "التلميحات التوجيهية وكيف تتفاعل مع المرشح" : "Coaching Hints & How to Interact"}</strong>
+      ${hints}
+      <div class="playbook-steps">${steps}</div>
+    </div>
+    `
+  );
+};
 
 window.markReviewed = async function (id) {
   await api(`/api/questions/${encodeURIComponent(id)}/review`, { method: "POST" });
@@ -1824,6 +2027,22 @@ window.openQuestionEditorModal = async function (questionId) {
       </div>
     </div>
 
+    <div class="grid-2">
+      <div class="form-group">
+        <label class="form-label">Interviewer Coaching Hints (EN — One per line)</label>
+        <textarea class="textarea" id="qeHintsEn">${esc((q.hints?.en || []).join("\n"))}</textarea>
+      </div>
+      <div class="form-group">
+        <label class="form-label">تلميحات المحاور للمرشح (AR — سطر لكل تلميح)</label>
+        <textarea class="textarea" id="qeHintsAr" dir="rtl">${esc((q.hints?.ar || []).join("\n"))}</textarea>
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">Expected Twist Answer &amp; Evaluation Criteria (One per line)</label>
+      <textarea class="textarea" id="qeCriteria">${esc((q.evaluation_criteria || []).join("\n"))}</textarea>
+    </div>
+
     <div style="display:flex;gap:16px;margin-bottom:14px;">
       <label><input type="checkbox" id="qeNeedsVer" ${q.needs_verification ? "checked" : ""}/> Needs Fact Verification</label>
       <label><input type="checkbox" id="qeArRev" ${q.ar_needs_review ? "checked" : ""}/> Arabic Needs Review</label>
@@ -1878,6 +2097,11 @@ window.openQuestionEditorModal = async function (questionId) {
       knowledge_points: kps,
       strong_indicators: lines("qeStrong"),
       weak_indicators: lines("qeWeak"),
+      hints: {
+        en: lines("qeHintsEn"),
+        ar: lines("qeHintsAr"),
+      },
+      evaluation_criteria: lines("qeCriteria"),
       links: {
         easier: commas("qeEasier"),
         harder: commas("qeHarder"),
@@ -2098,17 +2322,21 @@ async function renderReportsScreen(selectedSessionId) {
   const alignNotice = ar ? sc.recommendation_alignment_notice_ar : sc.recommendation_alignment_notice_en;
 
   const topicRows = sc.topic_summaries
-    .map(
-      (tp) => `
+    .map((tp) => {
+      const pct = tp.mean_score !== null && tp.mean_score !== undefined ? Math.min(100, Math.round((tp.mean_score / 6) * 100)) : 0;
+      return `
       <tr>
-        <td><strong>${esc(ar ? tp.topic_name_ar : tp.topic_name_en)}</strong></td>
+        <td>
+          <strong>${esc(ar ? tp.topic_name_ar : tp.topic_name_en)}</strong>
+          ${tp.answer_count > 0 ? `<div class="meter-track"><div class="meter-fill" style="width:${pct}%"></div></div>` : ""}
+        </td>
         <td>${tp.answer_count}</td>
         <td><strong>${fmt(tp.mean_score)}</strong></td>
         <td><span class="badge badge-level">L${tp.ceiling_level}</span></td>
         <td><span class="badge badge-${esc(tp.confidence)}">${esc(tp.confidence.toUpperCase())}</span></td>
         <td>${esc(ar ? tp.confidence_reason_ar : tp.confidence_reason_en)}</td>
-      </tr>`
-    )
+      </tr>`;
+    })
     .join("");
 
   const evidenceList = (items, emptyMsg) =>

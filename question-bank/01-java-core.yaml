@@ -1,790 +1,1145 @@
 topic: java-core
 questions:
-  - id: JAVA-OOP-L1-01
-    topic: java-core
-    subtopic: oop
-    level: 1
-    type: scenario
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: workfall second interview.md
+- id: JAVA-OOP-L1-01
+  topic: java-core
+  subtopic: oop
+  level: 1
+  type: scenario
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: workfall second interview.md
+  en:
+    question: You are designing a payment module that must support cards, wallets, and bank transfers, with new payment methods coming later. Which OOP principles would you apply, and what concrete protection does each give you?
+    scenario: A growing checkout service needs extensible payment processing without modifying existing tested handlers.
+  ar:
+    question: تصمم وحدة دفع يجب أن تدعم البطاقات والمحافظ الإلكترونية والتحويلات البنكية، وستُضاف وسائل دفع جديدة لاحقاً. ما مبادئ OOP التي ستطبقها وما الفائدة العملية لكل مبدأ في هذا التصميم؟
+    scenario: خدمة دفع متنامية تحتاج إلى التوسع دون تعديل المعالجات المختبرة الحالية.
+  knowledge_points:
+  - id: kp-encapsulation
+    text: 'Encapsulation: state/balance mutated only via validated methods'
+  - id: kp-abstraction
+    text: 'Abstraction: PaymentMethod contract hides provider specifics'
+  - id: kp-polymorphism
+    text: Polymorphism & composition over deep inheritance hierarchies
+  strong_indicators:
+  - Ties encapsulation, abstraction, and polymorphism directly to PaymentMethod handlers
+  - Prefers composition over rigid inheritance chains
+  weak_indicators:
+  - Recites four textbook definitions with no tie to payment handlers
+  - Calls abstraction 'default method implementation in interfaces'
+  misconceptions:
+  - Confuses abstraction with Java 8 default interface methods
+  twist_probe:
+    en: A teammate adds `if (type == WALLET)` checks in five different services. Which principle is broken and how do you refactor it?
+    ar: أضاف زميلك شروط `if (type == WALLET)` في خمسة أماكن مختلفة. أي مبدأ تم كسره وكيف تعيد هيكلته؟
+  hints:
     en:
-      question: "You are designing a payment module that must support cards, wallets, and bank transfers, with new payment methods coming later. Which OOP principles would you apply, and what concrete protection does each give you?"
-      scenario: "A growing checkout service needs extensible payment processing without modifying existing tested handlers."
+    - 'Nudge: Ask what code has to change when Apple Pay is added next sprint.'
+    - 'Probe: Ask them to show how the caller executes a payment without knowing if it is a Card or Wallet.'
     ar:
-      question: "تصمم وحدة دفع يجب أن تدعم البطاقات والمحافظ الإلكترونية والتحويلات البنكية، وستُضاف وسائل دفع جديدة لاحقاً. ما مبادئ OOP التي ستطبقها وما الفائدة العملية لكل مبدأ في هذا التصميم؟"
-      scenario: "خدمة دفع متنامية تحتاج إلى التوسع دون تعديل المعالجات المختبرة الحالية."
-    knowledge_points:
-      - {id: kp-encapsulation, text: "Encapsulation: state/balance mutated only via validated methods"}
-      - {id: kp-abstraction, text: "Abstraction: PaymentMethod contract hides provider specifics"}
-      - {id: kp-polymorphism, text: "Polymorphism & composition over deep inheritance hierarchies"}
-    strong_indicators:
-      - "Ties encapsulation, abstraction, and polymorphism directly to PaymentMethod handlers"
-      - "Prefers composition over rigid inheritance chains"
-    weak_indicators:
-      - "Recites four textbook definitions with no tie to payment handlers"
-      - "Calls abstraction 'default method implementation in interfaces'"
-    misconceptions:
-      - "Confuses abstraction with Java 8 default interface methods"
-    twist_probe:
-      en: "A teammate adds `if (type == WALLET)` checks in five different services. Which principle is broken and how do you refactor it?"
-      ar: "أضاف زميلك شروط `if (type == WALLET)` في خمسة أماكن مختلفة. أي مبدأ تم كسره وكيف تعيد هيكلته؟"
-    hints:
-      en: ["Think about what changes when a fourth payment method like Apple Pay arrives."]
-      ar: ["فكّر فيما سيتغير عند إضافة وسيلة دفع رابعة جديدة."]
-    links:
-      followups: [{to: JAVA-OOP-L2-02, when: strong, probes: [kp-polymorphism]}]
-      easier: []
-      harder: [JAVA-OOP-L2-02]
-    evaluation_criteria:
-      - "Explains contract-driven dispatch rather than type-switching"
-
-  - id: JAVA-OOP-L2-02
-    topic: java-core
-    subtopic: oop
-    level: 2
-    type: troubleshooting
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: musula.md
+    - 'تلميح: اسأله ما الكود الذي سيتغير لو أضفنا وسيلة دفع رابعة مثل Apple Pay في السبرنت القادم؟'
+    - 'تعمّق: اطلب منه توضيح كيف ينفذ المستدعي عملية الدفع دون أن يعرف هل هي بطاقة أم محفظة.'
+  links:
+    followups:
+    - to: JAVA-OOP-L2-02
+      when: strong
+      probes:
+      - kp-polymorphism
+    easier: []
+    harder:
+    - JAVA-OOP-L2-02
+  evaluation_criteria:
+  - Explains contract-driven dispatch rather than type-switching
+- id: JAVA-OOP-L2-02
+  topic: java-core
+  subtopic: oop
+  level: 2
+  type: troubleshooting
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: musula.md
+  en:
+    question: '`Shape` declares `double area()`. A developer writes `double area(int r)` in `Circle`. Everything compiles, yet calling `shape.area()` on a `Circle` instance returns `0.0`. What happened and how do you prevent it?'
+    scenario: A geometry pricing calculation silently returns zero in production.
+  ar:
+    question: الصف `Shape` يعرّف `double area()`. كتب مطور في `Circle` الدالة `double area(int r)`. الكود يُترجم بنجاح، لكن استدعاء `shape.area()` على كائن `Circle` يُرجع `0.0`. ماذا حدث وكيف تمنع هذا الخطأ؟
+    scenario: حساب تسعير يعتمد على المساحة يُرجع صفراً بصمت في الإنتاج.
+  knowledge_points:
+  - id: kp-overload-vs-override
+    text: Different parameter list creates an overload, not an override
+  - id: kp-dispatch
+    text: Overloads bind at compile time by static type; overrides dispatch dynamically at runtime
+  - id: kp-override-ann
+    text: '@Override forces compiler verification'
+  strong_indicators:
+  - Distinguishes static compile-time overload resolution from runtime dynamic dispatch
+  - Explains @Override compile-time enforcement
+  weak_indicators:
+  - Recites 'overload = same name different params' without explaining why shape.area() called parent
+  misconceptions:
+  - Believes overloads are selected dynamically at runtime based on actual object class
+  twist_probe:
+    en: What if `area()` in `Shape` were `static` or `private` and `Circle` defined `area()` with identical parameters?
+    ar: ماذا لو كانت `area()` في الأب `static` أو `private` وعرّف `Circle` دالة بنفس التوقيع تماماً؟
+  hints:
     en:
-      question: "`Shape` declares `double area()`. A developer writes `double area(int r)` in `Circle`. Everything compiles, yet calling `shape.area()` on a `Circle` instance returns `0.0`. What happened and how do you prevent it?"
-      scenario: "A geometry pricing calculation silently returns zero in production."
+    - 'Nudge: Point to the method parameter list `(int r)` vs `()` and the static type of the variable `Shape`.'
+    - 'Probe: Ask what compiler annotation would have turned this silent production bug into a compile-time error.'
     ar:
-      question: "الصف `Shape` يعرّف `double area()`. كتب مطور في `Circle` الدالة `double area(int r)`. الكود يُترجم بنجاح، لكن استدعاء `shape.area()` على كائن `Circle` يُرجع `0.0`. ماذا حدث وكيف تمنع هذا الخطأ؟"
-      scenario: "حساب تسعير يعتمد على المساحة يُرجع صفراً بصمت في الإنتاج."
-    knowledge_points:
-      - {id: kp-overload-vs-override, text: "Different parameter list creates an overload, not an override"}
-      - {id: kp-dispatch, text: "Overloads bind at compile time by static type; overrides dispatch dynamically at runtime"}
-      - {id: kp-override-ann, text: "@Override forces compiler verification"}
-    strong_indicators:
-      - "Distinguishes static compile-time overload resolution from runtime dynamic dispatch"
-      - "Explains @Override compile-time enforcement"
-    weak_indicators:
-      - "Recites 'overload = same name different params' without explaining why shape.area() called parent"
-    misconceptions:
-      - "Believes overloads are selected dynamically at runtime based on actual object class"
-    twist_probe:
-      en: "What if `area()` in `Shape` were `static` or `private` and `Circle` defined `area()` with identical parameters?"
-      ar: "ماذا لو كانت `area()` في الأب `static` أو `private` وعرّف `Circle` دالة بنفس التوقيع تماماً؟"
-    hints:
-      en: ["Check the method signature and what the compiler knows about a variable typed as Shape."]
-      ar: ["افحص توقيع الدالة وما يعرفه المترجم عن متغير من نوع Shape."]
-    links:
-      easier: [JAVA-OOP-L1-01]
-      harder: [JAVA-OOP-L2-03, JAVA-OOP-L2-04]
-    evaluation_criteria:
-      - "Explains method hiding for static methods and non-inheritance of private methods"
-
-  - id: JAVA-OOP-L2-03
-    topic: java-core
-    subtopic: oop
-    level: 2
-    type: scenario
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: musula.md
+    - 'تلميح: لفت انتباهه إلى معاملات الدالة `(int r)` مقابل `()` وإلى النوع الثابت للمتغير `Shape`.'
+    - 'تعمّق: اسأله ما الـ Annotation الذي كان سيحول هذا الخطأ الصامت إلى خطأ ترجمة فوري.'
+  links:
+    easier:
+    - JAVA-OOP-L1-01
+    harder:
+    - JAVA-OOP-L2-03
+    - JAVA-OOP-L2-04
+  evaluation_criteria:
+  - Explains method hiding for static methods and non-inheritance of private methods
+- id: JAVA-OOP-L2-03
+  topic: java-core
+  subtopic: oop
+  level: 2
+  type: scenario
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: musula.md
+  en:
+    question: Class `C` must reuse logic in class `A` while fulfilling interface `B`. What happens if both `A` and `B` (via a `default` method), or two interfaces `B1` and `B2`, provide a method with the exact same signature?
+    scenario: Refactoring shared audit classes and service contracts.
+  ar:
+    question: يجب أن يعيد الصف `C` استخدام سلوك من الصف `A` ويلتزم بالواجهة `B`. ماذا يحدث إذا قدّم كل من `A` و`B` (عبر `default` method)، أو واجهتان `B1` و`B2`، دالة بنفس التوقيع؟
+    scenario: إعادة هيكلة صفوف التدقيق المشتركة وعقود الخدمات.
+  knowledge_points:
+  - id: kp-class-wins
+    text: Class hierarchy method always wins over interface default method
+  - id: kp-diamond-default
+    text: Two conflicting interface defaults force explicit override (B1.super.m())
+  strong_indicators:
+  - States Java's superclass-wins rule and `InterfaceName.super.method()` syntax for default conflicts
+  weak_indicators:
+  - Says Java throws a runtime error or does not allow two interfaces with same method name
+  misconceptions:
+  - Thinks default methods allow stateful multiple inheritance
+  twist_probe:
+    en: If you turn `B` into an abstract class instead of an interface, what architectural flexibility do you gain or lose?
+    ar: إذا حوّلت `B` إلى `abstract class` بدلاً من `interface`، ما المرونة التي تكسبها أو تخسرها؟
+  links:
+    easier:
+    - JAVA-OOP-L2-02
+    harder:
+    - JAVA-OOP-L3-05
+  evaluation_criteria:
+  - Accurately resolves Java default method conflict rules
+  hints:
     en:
-      question: "Class `C` must reuse logic in class `A` while fulfilling interface `B`. What happens if both `A` and `B` (via a `default` method), or two interfaces `B1` and `B2`, provide a method with the exact same signature?"
-      scenario: "Refactoring shared audit classes and service contracts."
+    - 'Nudge: Ask which implementation Java picks first: a concrete superclass method or an interface `default` method?'
+    - 'Probe: If two interfaces both declare `default void audit()`, ask for the exact syntax to delegate to one of them.'
     ar:
-      question: "يجب أن يعيد الصف `C` استخدام سلوك من الصف `A` ويلتزم بالواجهة `B`. ماذا يحدث إذا قدّم كل من `A` و`B` (عبر `default` method)، أو واجهتان `B1` و`B2`، دالة بنفس التوقيع؟"
-      scenario: "إعادة هيكلة صفوف التدقيق المشتركة وعقود الخدمات."
-    knowledge_points:
-      - {id: kp-class-wins, text: "Class hierarchy method always wins over interface default method"}
-      - {id: kp-diamond-default, text: "Two conflicting interface defaults force explicit override (B1.super.m())"}
-    strong_indicators:
-      - "States Java's superclass-wins rule and `InterfaceName.super.method()` syntax for default conflicts"
-    weak_indicators:
-      - "Says Java throws a runtime error or does not allow two interfaces with same method name"
-    misconceptions:
-      - "Thinks default methods allow stateful multiple inheritance"
-    twist_probe:
-      en: "If you turn `B` into an abstract class instead of an interface, what architectural flexibility do you gain or lose?"
-      ar: "إذا حوّلت `B` إلى `abstract class` بدلاً من `interface`، ما المرونة التي تكسبها أو تخسرها؟"
-    links:
-      easier: [JAVA-OOP-L2-02]
-      harder: [JAVA-OOP-L3-05]
-    evaluation_criteria:
-      - "Accurately resolves Java default method conflict rules"
-
-  - id: JAVA-OOP-L2-04
-    topic: java-core
-    subtopic: oop
-    level: 2
-    type: code-reading
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: musula.md
+    - 'تلميح: اسأله من له الأولوية في Java: دالة من الصف الأب أم دالة `default` في واجهة؟'
+    - 'تعمّق: إذا عرّفت واجهتان نفس دالة `default`، اطلب منه الصيغة الدقيقة لاستدعاء إحداهما.'
+- id: JAVA-OOP-L2-04
+  topic: java-core
+  subtopic: oop
+  level: 2
+  type: code-reading
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: musula.md
+  en:
+    question: A subclass overrides `save()` to add audit logging, and suddenly records are audited but never persisted. Also, the parent constructor calls an overridable `init()` method that reads a subclass field. Diagnose both bugs.
+    scenario: Post-refactoring regression in an entity persistence base class.
+  ar:
+    question: صف ابن عمل override للدالة `save()` لإضافة سجل تدقيق، وفجأة أصبحت السجلات تُدقّق ولا تُحفظ. وفي نفس الصف يستدعي constructor الأب دالة قابلة للـ override تقرأ حقلاً في الابن. شخّص المشكلتين.
+    scenario: خلل ظهر بعد تعديل صف أساسي لحفظ البيانات.
+  knowledge_points:
+  - id: kp-super-call
+    text: Missing super.save() breaks parent persistence behavior
+  - id: kp-ctor-order
+    text: Parent constructor runs before child field initializers (sees null/0)
+  - id: kp-template-method
+    text: 'Template Method pattern: final save() calling protected hook'
+  strong_indicators:
+  - Explains object initialization order and proposes a `final` template method with a hook
+  weak_indicators:
+  - Mentions `super.save()` only and misses uninitialized child fields during super() constructor
+  twist_probe:
+    en: How do you redesign `BaseRepository.save()` so no future subclass can accidentally skip persistence or reverse the save-then-audit order?
+    ar: كيف تعيد تصميم `save()` في الصف الأب بحيث لا يستطيع أي صف ابن مستقبلاً نسيان الحفظ أو عكس الترتيب؟
+  links:
+    easier:
+    - JAVA-OOP-L2-02
+    harder:
+    - JAVA-OOP-L3-07
+  evaluation_criteria:
+  - Proposes Template Method (`public final void save()`) or composition/decorator
+  hints:
     en:
-      question: "A subclass overrides `save()` to add audit logging, and suddenly records are audited but never persisted. Also, the parent constructor calls an overridable `init()` method that reads a subclass field. Diagnose both bugs."
-      scenario: "Post-refactoring regression in an entity persistence base class."
+    - 'Nudge: Ask them to trace the exact line-by-line execution order when `new AuditedRepo()` runs.'
+    - 'Probe: When `super()` runs in the parent constructor, what values do the child''s instance fields hold?'
     ar:
-      question: "صف ابن عمل override للدالة `save()` لإضافة سجل تدقيق، وفجأة أصبحت السجلات تُدقّق ولا تُحفظ. وفي نفس الصف يستدعي constructor الأب دالة قابلة للـ override تقرأ حقلاً في الابن. شخّص المشكلتين."
-      scenario: "خلل ظهر بعد تعديل صف أساسي لحفظ البيانات."
-    knowledge_points:
-      - {id: kp-super-call, text: "Missing super.save() breaks parent persistence behavior"}
-      - {id: kp-ctor-order, text: "Parent constructor runs before child field initializers (sees null/0)"}
-      - {id: kp-template-method, text: "Template Method pattern: final save() calling protected hook"}
-    strong_indicators:
-      - "Explains object initialization order and proposes a `final` template method with a hook"
-    weak_indicators:
-      - "Mentions `super.save()` only and misses uninitialized child fields during super() constructor"
-    twist_probe:
-      en: "How do you redesign `BaseRepository.save()` so no future subclass can accidentally skip persistence or reverse the save-then-audit order?"
-      ar: "كيف تعيد تصميم `save()` في الصف الأب بحيث لا يستطيع أي صف ابن مستقبلاً نسيان الحفظ أو عكس الترتيب؟"
-    links:
-      easier: [JAVA-OOP-L2-02]
-      harder: [JAVA-OOP-L3-07]
-    evaluation_criteria:
-      - "Proposes Template Method (`public final void save()`) or composition/decorator"
-
-  - id: JAVA-OOP-L3-05
-    topic: java-core
-    subtopic: oop
-    level: 3
-    type: troubleshooting
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: workfall second interview.md
+    - 'تلميح: اطلب منه تتبع ترتيب التنفيذ سطراً بسطر عند استدعاء `new AuditedRepo()`.'
+    - 'تعمّق: عندما يعمل `super()` في constructor الأب، ما القيم المخزنة في حقول الصف الابن في تلك اللحظة؟'
+- id: JAVA-OOP-L3-05
+  topic: java-core
+  subtopic: oop
+  level: 3
+  type: troubleshooting
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: workfall second interview.md
+  en:
+    question: A `Money` instance is shared across threads and used as a `HashMap` key. A developer adds `setAmount()` for convenience. What breaks in production, and how do you guarantee deep immutability?
+    scenario: Intermittent `null` cache lookups and corrupted fee totals in a multi-threaded billing service.
+  ar:
+    question: كائن `Money` مشترك بين عدة Threads ويُستخدم كمفتاح في `HashMap`. أضاف مطور الدالة `setAmount()` للتسهيل. ما الذي ينكسر في الإنتاج وكيف تضمن immutability عميقة؟
+    scenario: فشل متقطع في البحث داخل الـ cache وتضارب في مبالغ الفوترة.
+  knowledge_points:
+  - id: kp-hash-mutation
+    text: Mutating a HashMap key changes hashCode, stranding the entry in the wrong bucket
+  - id: kp-deep-immutable
+    text: Final class/fields, no setters, defensive copies of mutable fields, or Java records
+  strong_indicators:
+  - Explains bucket lookup failure when hashCode mutates post-insertion
+  - Distinguishes shallow `final` reference from deep immutability
+  weak_indicators:
+  - Lists benefits of immutability from memory without explaining why HashMap.get fails
+  misconceptions:
+  - Thinks marking `private final List<Fee> fees` makes the list contents immutable
+  twist_probe:
+    en: '`Money` is declared as `public record Money(BigDecimal amount, List<Fee> fees) {}`. Is it truly immutable? How could a caller still mutate it?'
+    ar: تم تعريف `Money` كـ `record Money(BigDecimal amount, List<Fee> fees)`. هل هو immutable بالكامل؟ وكيف يمكن للمستدعي تعديله؟
+  links:
+    easier:
+    - JAVA-OOP-L2-03
+    harder:
+    - JAVA-CONC-L3-05
+  evaluation_criteria:
+  - Uses `List.copyOf(fees)` in a compact record constructor
+  hints:
     en:
-      question: "A `Money` instance is shared across threads and used as a `HashMap` key. A developer adds `setAmount()` for convenience. What breaks in production, and how do you guarantee deep immutability?"
-      scenario: "Intermittent `null` cache lookups and corrupted fee totals in a multi-threaded billing service."
+    - 'Nudge: Ask which bucket `HashMap.get(money)` checks after `money.setAmount()` changes `hashCode()`.'
+    - 'Probe: Ask if `private final List<Fee> fees` stops someone from calling `money.getFees().add(...)`.'
     ar:
-      question: "كائن `Money` مشترك بين عدة Threads ويُستخدم كمفتاح في `HashMap`. أضاف مطور الدالة `setAmount()` للتسهيل. ما الذي ينكسر في الإنتاج وكيف تضمن immutability عميقة؟"
-      scenario: "فشل متقطع في البحث داخل الـ cache وتضارب في مبالغ الفوترة."
-    knowledge_points:
-      - {id: kp-hash-mutation, text: "Mutating a HashMap key changes hashCode, stranding the entry in the wrong bucket"}
-      - {id: kp-deep-immutable, text: "Final class/fields, no setters, defensive copies of mutable fields, or Java records"}
-    strong_indicators:
-      - "Explains bucket lookup failure when hashCode mutates post-insertion"
-      - "Distinguishes shallow `final` reference from deep immutability"
-    weak_indicators:
-      - "Lists benefits of immutability from memory without explaining why HashMap.get fails"
-    misconceptions:
-      - "Thinks marking `private final List<Fee> fees` makes the list contents immutable"
-    twist_probe:
-      en: "`Money` is declared as `public record Money(BigDecimal amount, List<Fee> fees) {}`. Is it truly immutable? How could a caller still mutate it?"
-      ar: "تم تعريف `Money` كـ `record Money(BigDecimal amount, List<Fee> fees)`. هل هو immutable بالكامل؟ وكيف يمكن للمستدعي تعديله؟"
-    links:
-      easier: [JAVA-OOP-L2-03]
-      harder: [JAVA-CONC-L3-05]
-    evaluation_criteria:
-      - "Uses `List.copyOf(fees)` in a compact record constructor"
-
-  - id: JAVA-OOP-L3-06
-    topic: java-core
-    subtopic: oop
-    level: 3
-    type: troubleshooting
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: musula.md
+    - 'تلميح: اسأله في أي bucket سيبحث `HashMap.get(money)` بعد تغيّر `hashCode()` بسبب `setAmount()`؟'
+    - 'تعمّق: اسأله هل `private final List<Fee> fees` يمنع المستدعي من تنفيذ `getFees().add(...)`؟'
+- id: JAVA-OOP-L3-06
+  topic: java-core
+  subtopic: oop
+  level: 3
+  type: troubleshooting
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: musula.md
+  en:
+    question: A nightly job concatenating CSV rows with `+=` inside a 2-million-iteration loop takes 25 minutes. Separately, a string check using `==` passes in unit tests with literals but fails in production with HTTP input. Explain both.
+    scenario: Batch job SLA breach and an authentication bypass bug in production.
+  ar:
+    question: مهمة ليلية تبني ملف CSV باستخدام `+=` داخل حلقة من مليوني سجل تستغرق 25 دقيقة. وفي مشكلة ثانية، مقارنة نصين بـ `==` تنجح في الاختبارات وتفشل في الإنتاج مع مدخلات HTTP. اشرح السببين.
+    scenario: تجاوز وقت الدفعة الليلية وخطأ مقارنة نصوص في الإنتاج.
+  knowledge_points:
+  - id: kp-quadratic-concat
+    text: Repeated String += in a loop allocates O(n^2) char/byte copies; use StringBuilder
+  - id: kp-string-pool
+    text: String literals are interned in Heap String Pool; runtime strings are distinct heap objects
+  strong_indicators:
+  - Explains O(n^2) allocation behavior and why immutability enables safe String pooling & cached hashCodes
+  weak_indicators:
+  - Says 'Strings are immutable because they live in the String Pool' (reverses cause and effect)
+  twist_probe:
+    en: Does `"ab" == "a" + "b"` evaluate to `true`? What if `String a = "a";` (non-final) and you evaluate `"ab" == a + "b"` in Java 17+?
+    ar: هل `"ab" == "a" + "b"` تساوي `true`؟ وماذا لو كان `String a = "a"` غير `final` وقارنت `"ab" == a + "b"` في Java 17+؟
+  links:
+    easier:
+    - JAVA-OOP-L2-02
+    harder:
+    - JAVA-OOP-L3-07
+  evaluation_criteria:
+  - Knows compile-time constant folding vs runtime `invokedynamic` StringConcatFactory allocation
+  hints:
     en:
-      question: "A nightly job concatenating CSV rows with `+=` inside a 2-million-iteration loop takes 25 minutes. Separately, a string check using `==` passes in unit tests with literals but fails in production with HTTP input. Explain both."
-      scenario: "Batch job SLA breach and an authentication bypass bug in production."
+    - 'Nudge: Ask how many temporary `String` objects are allocated by `s += row` across 2 million iterations.'
+    - 'Probe: Ask why two identical strings from HTTP input have different object references than compile-time literals.'
     ar:
-      question: "مهمة ليلية تبني ملف CSV باستخدام `+=` داخل حلقة من مليوني سجل تستغرق 25 دقيقة. وفي مشكلة ثانية، مقارنة نصين بـ `==` تنجح في الاختبارات وتفشل في الإنتاج مع مدخلات HTTP. اشرح السببين."
-      scenario: "تجاوز وقت الدفعة الليلية وخطأ مقارنة نصوص في الإنتاج."
-    knowledge_points:
-      - {id: kp-quadratic-concat, text: "Repeated String += in a loop allocates O(n^2) char/byte copies; use StringBuilder"}
-      - {id: kp-string-pool, text: "String literals are interned in Heap String Pool; runtime strings are distinct heap objects"}
-    strong_indicators:
-      - "Explains O(n^2) allocation behavior and why immutability enables safe String pooling & cached hashCodes"
-    weak_indicators:
-      - "Says 'Strings are immutable because they live in the String Pool' (reverses cause and effect)"
-    twist_probe:
-      en: "Does `\"ab\" == \"a\" + \"b\"` evaluate to `true`? What if `String a = \"a\";` (non-final) and you evaluate `\"ab\" == a + \"b\"` in Java 17+?"
-      ar: "هل `\"ab\" == \"a\" + \"b\"` تساوي `true`؟ وماذا لو كان `String a = \"a\"` غير `final` وقارنت `\"ab\" == a + \"b\"` في Java 17+؟"
-    links:
-      easier: [JAVA-OOP-L2-02]
-      harder: [JAVA-OOP-L3-07]
-    evaluation_criteria:
-      - "Knows compile-time constant folding vs runtime `invokedynamic` StringConcatFactory allocation"
-
-  - id: JAVA-OOP-L3-07
-    topic: java-core
-    subtopic: oop
-    level: 3
-    type: code-reading
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: musula.md
+    - 'تلميح: اسأله كم كائن `String` مؤقت يُنشأ عند استخدام `+=` داخل حلقة من مليوني تكرار؟'
+    - 'تعمّق: اسأله لماذا يختلف مرجع نص قادم من HTTP عن مرجع نص ثابت (literal) في الـ String Pool؟'
+- id: JAVA-OOP-L3-07
+  topic: java-core
+  subtopic: oop
+  level: 3
+  type: code-reading
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: musula.md
+  en:
+    question: A method `void process(List<String> items, String label)` calls `items.add("X")` and then `label = "DONE"` and `items = new ArrayList<>()`. Which changes does the caller observe, and what does this prove about Java parameter passing?
+    scenario: Settling a code review dispute over pass-by-value vs pass-by-reference.
+  ar:
+    question: الدالة `void process(List<String> items, String label)` تنفذ `items.add("X")` ثم `label = "DONE"` ثم `items = new ArrayList<>()`. ما التغييرات التي يراها المستدعي، وماذا يثبت ذلك حول تمرير المعاملات في Java؟
+    scenario: حسم نقاش في مراجعة كود حول Pass-by-Value مقابل Pass-by-Reference.
+  knowledge_points:
+  - id: kp-pass-by-value
+    text: Java is strictly pass-by-value; object parameters receive a copy of the reference value
+  - id: kp-mutation-vs-reassign
+    text: Mutating heap state via copied reference is visible; reassigning local parameter variable is not
+  strong_indicators:
+  - States clearly that Java never passes by reference; it passes object references by value
+  weak_indicators:
+  - Claims 'primitives are pass-by-value and objects are pass-by-reference'
+  misconceptions:
+  - Confuses passing a reference by value with true pass-by-reference aliasing
+  twist_probe:
+    en: Why is it impossible to write a generic `void swap(Object a, Object b)` method in Java that swaps two caller variables?
+    ar: لماذا يستحيل في Java كتابة دالة `void swap(Object a, Object b)` تبدّل متغيرين لدى المستدعي؟
+  links:
+    easier:
+    - JAVA-OOP-L2-04
+    harder:
+    - JAVA-JVM-L3-03
+  evaluation_criteria:
+  - Traces stack frame reference copies accurately
+  hints:
     en:
-      question: "A method `void process(List<String> items, String label)` calls `items.add(\"X\")` and then `label = \"DONE\"` and `items = new ArrayList<>()`. Which changes does the caller observe, and what does this prove about Java parameter passing?"
-      scenario: "Settling a code review dispute over pass-by-value vs pass-by-reference."
+    - 'Nudge: Draw two stack boxes (`callerItems` and `paramItems`) both pointing to the same heap `ArrayList`.'
+    - 'Probe: Ask what happens to `callerItems` when `paramItems = new ArrayList<>()` only changes the local stack box.'
     ar:
-      question: "الدالة `void process(List<String> items, String label)` تنفذ `items.add(\"X\")` ثم `label = \"DONE\"` ثم `items = new ArrayList<>()`. ما التغييرات التي يراها المستدعي، وماذا يثبت ذلك حول تمرير المعاملات في Java؟"
-      scenario: "حسم نقاش في مراجعة كود حول Pass-by-Value مقابل Pass-by-Reference."
-    knowledge_points:
-      - {id: kp-pass-by-value, text: "Java is strictly pass-by-value; object parameters receive a copy of the reference value"}
-      - {id: kp-mutation-vs-reassign, text: "Mutating heap state via copied reference is visible; reassigning local parameter variable is not"}
-    strong_indicators:
-      - "States clearly that Java never passes by reference; it passes object references by value"
-    weak_indicators:
-      - "Claims 'primitives are pass-by-value and objects are pass-by-reference'"
-    misconceptions:
-      - "Confuses passing a reference by value with true pass-by-reference aliasing"
-    twist_probe:
-      en: "Why is it impossible to write a generic `void swap(Object a, Object b)` method in Java that swaps two caller variables?"
-      ar: "لماذا يستحيل في Java كتابة دالة `void swap(Object a, Object b)` تبدّل متغيرين لدى المستدعي؟"
-    links:
-      easier: [JAVA-OOP-L2-04]
-      harder: [JAVA-JVM-L3-03]
-    evaluation_criteria:
-      - "Traces stack frame reference copies accurately"
-
-  - id: JAVA-COL-L1-01
-    topic: java-core
-    subtopic: collections
-    level: 1
-    type: scenario
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: workfall second interview.md
+    - 'تلميح: اطلب منه تخيل مرجعين على الـ Stack يشيران لنفس القائمة على الـ Heap، ماذا يحدث عند إعادة إسناد المرجع المحلي؟'
+    - 'تعمّق: اسأله هل يمكن للدالة تغيير العنوان المخزن في متغير المستدعي نفسه أم محتوى الكائن فقط؟'
+- id: JAVA-COL-L1-01
+  topic: java-core
+  subtopic: collections
+  level: 1
+  type: scenario
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: workfall second interview.md
+  en:
+    question: 'You need to record user IDs viewing an announcement: no duplicates, O(1) ''already viewed?'' check, and display in exact arrival order. Which collection do you choose, and why type the field as `Set<String>` rather than the concrete class?'
+    scenario: Building an in-memory deduplicated activity feed.
+  ar:
+    question: 'تريد حفظ معرفات المستخدمين الذين شاهدوا إعلاناً: بدون تكرار، مع فحص سريع $O(1)$، وعرضهم بنفس ترتيب وصولهم. أي Collection تختار، ولماذا تعرّف المتغير كـ `Set<String>` بدلاً من الصف المحدد؟'
+    scenario: بناء سجل مشاهدات فريد يحافظ على ترتيب الوصول.
+  knowledge_points:
+  - id: kp-linkedhashset
+    text: LinkedHashSet provides uniqueness, O(1) lookup, and insertion-order doubly-linked list
+  - id: kp-interface-type
+    text: Programming to Set interface decouples callers from concrete implementation
+  strong_indicators:
+  - Picks `LinkedHashSet` and contrasts complexities against `HashSet` (unordered) and `TreeSet` (O(log n))
+  weak_indicators:
+  - Picks `ArrayList` with `contains()` (O(n)) or `HashSet` assuming it keeps order
+  twist_probe:
+    en: Now product asks to evict the oldest viewer automatically once size exceeds 10,000. Which JDK structure lets you build an LRU/FIFO bounded set cleanly?
+    ar: طلب المنتج حذف أقدم مشاهد تلقائياً عندما يتجاوز العدد 10,000. أي بنية في JDK تسمح ببناء ذلك بنظافة؟
+  links:
+    easier: []
+    harder:
+    - JAVA-COL-L2-02
+  evaluation_criteria:
+  - Names `LinkedHashMap.removeEldestEntry` or `Collections.newSetFromMap`
+  hints:
     en:
-      question: "You need to record user IDs viewing an announcement: no duplicates, O(1) 'already viewed?' check, and display in exact arrival order. Which collection do you choose, and why type the field as `Set<String>` rather than the concrete class?"
-      scenario: "Building an in-memory deduplicated activity feed."
+    - 'Nudge: Break down the 3 requirements: uniqueness (`Set`), O(1) lookup (hashing), and arrival order (linked list).'
+    - 'Probe: Ask what happens to callers if you later switch from `LinkedHashSet` to `TreeSet` when the field is typed as `Set`.'
     ar:
-      question: "تريد حفظ معرفات المستخدمين الذين شاهدوا إعلاناً: بدون تكرار، مع فحص سريع $O(1)$، وعرضهم بنفس ترتيب وصولهم. أي Collection تختار، ولماذا تعرّف المتغير كـ `Set<String>` بدلاً من الصف المحدد؟"
-      scenario: "بناء سجل مشاهدات فريد يحافظ على ترتيب الوصول."
-    knowledge_points:
-      - {id: kp-linkedhashset, text: "LinkedHashSet provides uniqueness, O(1) lookup, and insertion-order doubly-linked list"}
-      - {id: kp-interface-type, text: "Programming to Set interface decouples callers from concrete implementation"}
-    strong_indicators:
-      - "Picks `LinkedHashSet` and contrasts complexities against `HashSet` (unordered) and `TreeSet` (O(log n))"
-    weak_indicators:
-      - "Picks `ArrayList` with `contains()` (O(n)) or `HashSet` assuming it keeps order"
-    twist_probe:
-      en: "Now product asks to evict the oldest viewer automatically once size exceeds 10,000. Which JDK structure lets you build an LRU/FIFO bounded set cleanly?"
-      ar: "طلب المنتج حذف أقدم مشاهد تلقائياً عندما يتجاوز العدد 10,000. أي بنية في JDK تسمح ببناء ذلك بنظافة؟"
-    links:
-      easier: []
-      harder: [JAVA-COL-L2-02]
-    evaluation_criteria:
-      - "Names `LinkedHashMap.removeEldestEntry` or `Collections.newSetFromMap`"
-
-  - id: JAVA-COL-L2-02
-    topic: java-core
-    subtopic: collections
-    level: 2
-    type: trade-off
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: musula.md
+    - 'تلميح: قسّم المتطلبات الثلاثة معه: عدم التكرار (`Set`)، البحث $O(1)$ (Hash)، وترتيب الوصول (Linked).'
+    - 'تعمّق: اسأله ماذا يستفيد المستدعي إذا أردنا لاحقاً التبديل إلى `TreeSet` والمتغير معرّف كـ `Set`.'
+- id: JAVA-COL-L2-02
+  topic: java-core
+  subtopic: collections
+  level: 2
+  type: trade-off
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: musula.md
+  en:
+    question: A teammate replaces `ArrayList` with `LinkedList` because 'inserting in the middle is O(1)', and service throughput drops by 40%. Why did it get slower, and when does `LinkedList` actually win?
+    scenario: Performance regression after a well-intentioned collection swap.
+  ar:
+    question: استبدل زميلك `ArrayList` بـ `LinkedList` بحجة أن 'الإدراج في المنتصف $O(1)$'، فانخفض أداء الخدمة بنسبة 40%. لماذا أصبحت أبطأ ومتى يتفوق `LinkedList` فعلاً؟
+    scenario: تراجع أداء بعد استبدال بنية البيانات.
+  knowledge_points:
+  - id: kp-index-seek
+    text: Seeking index i in LinkedList is O(n) pointer chasing with poor CPU cache locality
+  - id: kp-arraycopy
+    text: ArrayList uses contiguous memory + intrinsic System.arraycopy; less node/GC overhead
+  strong_indicators:
+  - Separates O(1) node splicing (given an existing ListIterator) from O(n) index traversal and explains CPU cache misses & node object header overhead
+  weak_indicators:
+  - Repeats textbook 'LinkedList insert is O(1), ArrayList is O(n)' without traversal cost
+  misconceptions:
+  - Believes `linkedList.add(list.size() / 2, item)` runs in O(1)
+  twist_probe:
+    en: You need a double-ended queue (FIFO/LIFO) with frequent head/tail removals. Do you pick `LinkedList` or `ArrayDeque`, and why?
+    ar: تحتاج طابوراً مزدوج النهاية (FIFO/LIFO) مع حذف وإضافة مستمرة من الطرفين. هل تختار `LinkedList` أم `ArrayDeque` ولماذا؟
+  links:
+    easier:
+    - JAVA-COL-L1-01
+    harder:
+    - JAVA-COL-L3-05
+  evaluation_criteria:
+  - Recommends `ArrayDeque` (ring buffer, zero node allocations, cache-friendly)
+  hints:
     en:
-      question: "A teammate replaces `ArrayList` with `LinkedList` because 'inserting in the middle is O(1)', and service throughput drops by 40%. Why did it get slower, and when does `LinkedList` actually win?"
-      scenario: "Performance regression after a well-intentioned collection swap."
+    - 'Nudge: Ask them to trace `linkedList.add(500_000, item)` — how does `LinkedList` reach index 500,000 first?'
+    - 'Probe: Ask about CPU L1/L2 cache locality when chasing scattered node pointers vs a contiguous array.'
     ar:
-      question: "استبدل زميلك `ArrayList` بـ `LinkedList` بحجة أن 'الإدراج في المنتصف $O(1)$'، فانخفض أداء الخدمة بنسبة 40%. لماذا أصبحت أبطأ ومتى يتفوق `LinkedList` فعلاً؟"
-      scenario: "تراجع أداء بعد استبدال بنية البيانات."
-    knowledge_points:
-      - {id: kp-index-seek, text: "Seeking index i in LinkedList is O(n) pointer chasing with poor CPU cache locality"}
-      - {id: kp-arraycopy, text: "ArrayList uses contiguous memory + intrinsic System.arraycopy; less node/GC overhead"}
-    strong_indicators:
-      - "Separates O(1) node splicing (given an existing ListIterator) from O(n) index traversal and explains CPU cache misses & node object header overhead"
-    weak_indicators:
-      - "Repeats textbook 'LinkedList insert is O(1), ArrayList is O(n)' without traversal cost"
-    misconceptions:
-      - "Believes `linkedList.add(list.size() / 2, item)` runs in O(1)"
-    twist_probe:
-      en: "You need a double-ended queue (FIFO/LIFO) with frequent head/tail removals. Do you pick `LinkedList` or `ArrayDeque`, and why?"
-      ar: "تحتاج طابوراً مزدوج النهاية (FIFO/LIFO) مع حذف وإضافة مستمرة من الطرفين. هل تختار `LinkedList` أم `ArrayDeque` ولماذا؟"
-    links:
-      easier: [JAVA-COL-L1-01]
-      harder: [JAVA-COL-L3-05]
-    evaluation_criteria:
-      - "Recommends `ArrayDeque` (ring buffer, zero node allocations, cache-friendly)"
-
-  - id: JAVA-COL-L2-03
-    topic: java-core
-    subtopic: collections
-    level: 2
-    type: scenario
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: additional.md
+    - 'تلميح: اطلب منه تتبع `linkedList.add(500_000, item)` — كيف تصل `LinkedList` إلى الموقع 500,000 أولاً؟'
+    - 'تعمّق: اسأله عن أثر تشتت العقد في الذاكرة (CPU Cache Locality) مقارنة بمصفوفة متصلة في `ArrayList`.'
+- id: JAVA-COL-L2-03
+  topic: java-core
+  subtopic: collections
+  level: 2
+  type: scenario
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: additional.md
+  en:
+    question: You need to sort `Employee(id, name, age, salary)` naturally by `id`, while reports dynamically sort by `age` ascending then `salary` descending (handling nullable fields). How do you structure `Comparable` vs `Comparator`?
+    scenario: Dynamic sorting engine in an HR reporting API.
+  ar:
+    question: لديك `Employee(id, name, age, salary)` وتحتاج ترتيباً طبيعياً حسب `id`، بينما التقارير ترتب ديناميكياً حسب العمر تصاعدياً ثم الراتب تنازلياً مع احتمال وجود قيم `null`. كيف توظف `Comparable` و`Comparator`؟
+    scenario: محرك ترتيب مرن في تقارير الموارد البشرية.
+  knowledge_points:
+  - id: kp-comparator-chain
+    text: Comparator.comparingInt(...).thenComparing(..., reverseOrder()) + nullsLast
+  - id: kp-compare-equals
+    text: Consistency with equals() required for sorted sets/maps
+  strong_indicators:
+  - Writes composable `Comparator` chains with `nullsLast` and avoids integer subtraction overflow (`a - b`)
+  weak_indicators:
+  - Writes `e1.age - e2.age` (overflow bug) and cannot chain secondary sort keys
+  twist_probe:
+    en: Two distinct employees both have `age = 30`. You insert both into `new TreeSet<>(Comparator.comparingInt(Employee::age))`. How many elements end up in the set, and why?
+    ar: موظفان مختلفان لهما `age = 30` أدرجتهما في `new TreeSet<>(Comparator.comparingInt(Employee::age))`. كم عنصراً يبقى داخل الـ `TreeSet` ولماذا؟
+  links:
+    easier:
+    - JAVA-COL-L1-01
+    harder:
+    - JAVA-COL-L3-05
+  evaluation_criteria:
+  - Explains that `TreeSet` determines uniqueness via `compare() == 0`, not `equals()`, dropping the second employee
+  hints:
     en:
-      question: "You need to sort `Employee(id, name, age, salary)` naturally by `id`, while reports dynamically sort by `age` ascending then `salary` descending (handling nullable fields). How do you structure `Comparable` vs `Comparator`?"
-      scenario: "Dynamic sorting engine in an HR reporting API."
+    - 'Nudge: Ask how to chain `Comparator.comparingInt(...)` with a secondary descending field and null safety.'
+    - 'Probe: Ask how `TreeSet` decides if two elements are duplicates when no `equals()` is called.'
     ar:
-      question: "لديك `Employee(id, name, age, salary)` وتحتاج ترتيباً طبيعياً حسب `id`، بينما التقارير ترتب ديناميكياً حسب العمر تصاعدياً ثم الراتب تنازلياً مع احتمال وجود قيم `null`. كيف توظف `Comparable` و`Comparator`؟"
-      scenario: "محرك ترتيب مرن في تقارير الموارد البشرية."
-    knowledge_points:
-      - {id: kp-comparator-chain, text: "Comparator.comparingInt(...).thenComparing(..., reverseOrder()) + nullsLast"}
-      - {id: kp-compare-equals, text: "Consistency with equals() required for sorted sets/maps"}
-    strong_indicators:
-      - "Writes composable `Comparator` chains with `nullsLast` and avoids integer subtraction overflow (`a - b`)"
-    weak_indicators:
-      - "Writes `e1.age - e2.age` (overflow bug) and cannot chain secondary sort keys"
-    twist_probe:
-      en: "Two distinct employees both have `age = 30`. You insert both into `new TreeSet<>(Comparator.comparingInt(Employee::age))`. How many elements end up in the set, and why?"
-      ar: "موظفان مختلفان لهما `age = 30` أدرجتهما في `new TreeSet<>(Comparator.comparingInt(Employee::age))`. كم عنصراً يبقى داخل الـ `TreeSet` ولماذا؟"
-    links:
-      easier: [JAVA-COL-L1-01]
-      harder: [JAVA-COL-L3-05]
-    evaluation_criteria:
-      - "Explains that `TreeSet` determines uniqueness via `compare() == 0`, not `equals()`, dropping the second employee"
-
-  - id: JAVA-COL-L3-05
-    topic: java-core
-    subtopic: collections
-    level: 3
-    type: troubleshooting
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: musula.md
+    - 'تلميح: اسأله كيف يربط `Comparator.comparingInt` بترتيب ثانوي تنازلي مع التعامل الآمن مع `null`.'
+    - 'تعمّق: اسأله كيف يقرر `TreeSet` أن عنصرين متطابقان إذا أرجعت `compare()` القيمة `0`؟'
+- id: JAVA-COL-L3-05
+  topic: java-core
+  subtopic: collections
+  level: 3
+  type: troubleshooting
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: musula.md
+  en:
+    question: A cache backed by `HashMap` degrades sharply as entries grow to 200k, and thread dumps show threads spending CPU inside `HashMap.getNode` / `TreeNode.find`. Walk through how `HashMap.get` works internally and what caused the slowdown.
+    scenario: High CPU latency degradation in an in-memory pricing lookup table.
+  ar:
+    question: ذاكرة مؤقتة مبنية على `HashMap` تتباطأ بشدة عند وصولها إلى 200 ألف عنصر، والـ thread dump يظهر استهلاك CPU داخل `HashMap.getNode` و `TreeNode.find`. اشرح آلية `get` داخلياً وما سبب هذا البطء.
+    scenario: ارتفاع استهلاك المعالج وزمن الاستجابة في جدول تسعير بالذاكرة.
+  knowledge_points:
+  - id: kp-hash-spread
+    text: Hash spreading (h ^ (h >>> 16)) and power-of-two bitmask index ((n - 1) & hash)
+  - id: kp-treeify
+    text: Bucket converts linked list to red-black tree at >= 8 nodes when capacity >= 64; resizes at 0.75 load factor
+  - id: kp-collision-cause
+    text: Degenerate hashCode() implementation causing massive bucket collisions
+  strong_indicators:
+  - Accurately states `(n - 1) & hash` bitmasking, 8/64 treeification threshold, and bad `hashCode()` collisions
+  weak_indicators:
+  - Claims `index = hash % size` and thinks collisions are always O(n) linked lists in modern Java
+  misconceptions:
+  - Believes modulo `%` is used directly on arbitrary table sizes
+  twist_probe:
+    en: Every key class returns `hashCode() == 42` and does NOT implement `Comparable`. What is lookup complexity in Java 21, and how does `HashMap` break ties inside the red-black tree?
+    ar: كل المفاتيح تُرجع `hashCode() == 42` ولا تطبق `Comparable`. ما تعقيد البحث في Java 21 وكيف يفك `HashMap` التعادل داخل الشجرة؟
+  links:
+    easier:
+    - JAVA-COL-L2-02
+    harder:
+    - JAVA-COL-L4-06
+  evaluation_criteria:
+  - Explains O(log n) via class name comparison + `System.identityHashCode` tie-breaker (`tieBreakOrder`), though still far slower than O(1)
+  hints:
     en:
-      question: "A cache backed by `HashMap` degrades sharply as entries grow to 200k, and thread dumps show threads spending CPU inside `HashMap.getNode` / `TreeNode.find`. Walk through how `HashMap.get` works internally and what caused the slowdown."
-      scenario: "High CPU latency degradation in an in-memory pricing lookup table."
+    - 'Nudge: Ask them to trace `get(key)` from `key.hashCode()` to bucket index calculation and collision resolution.'
+    - 'Probe: Why did Java 8 switch buckets from linked lists to Red-Black Trees at 8 entries (when capacity >= 64)?'
     ar:
-      question: "ذاكرة مؤقتة مبنية على `HashMap` تتباطأ بشدة عند وصولها إلى 200 ألف عنصر، والـ thread dump يظهر استهلاك CPU داخل `HashMap.getNode` و `TreeNode.find`. اشرح آلية `get` داخلياً وما سبب هذا البطء."
-      scenario: "ارتفاع استهلاك المعالج وزمن الاستجابة في جدول تسعير بالذاكرة."
-    knowledge_points:
-      - {id: kp-hash-spread, text: "Hash spreading (h ^ (h >>> 16)) and power-of-two bitmask index ((n - 1) & hash)"}
-      - {id: kp-treeify, text: "Bucket converts linked list to red-black tree at >= 8 nodes when capacity >= 64; resizes at 0.75 load factor"}
-      - {id: kp-collision-cause, text: "Degenerate hashCode() implementation causing massive bucket collisions"}
-    strong_indicators:
-      - "Accurately states `(n - 1) & hash` bitmasking, 8/64 treeification threshold, and bad `hashCode()` collisions"
-    weak_indicators:
-      - "Claims `index = hash % size` and thinks collisions are always O(n) linked lists in modern Java"
-    misconceptions:
-      - "Believes modulo `%` is used directly on arbitrary table sizes"
-    twist_probe:
-      en: "Every key class returns `hashCode() == 42` and does NOT implement `Comparable`. What is lookup complexity in Java 21, and how does `HashMap` break ties inside the red-black tree?"
-      ar: "كل المفاتيح تُرجع `hashCode() == 42` ولا تطبق `Comparable`. ما تعقيد البحث في Java 21 وكيف يفك `HashMap` التعادل داخل الشجرة؟"
-    links:
-      easier: [JAVA-COL-L2-02]
-      harder: [JAVA-COL-L4-06]
-    evaluation_criteria:
-      - "Explains O(log n) via class name comparison + `System.identityHashCode` tie-breaker (`tieBreakOrder`), though still far slower than O(1)"
-
-  - id: JAVA-COL-L4-06
-    topic: java-core
-    subtopic: collections
-    level: 4
-    type: troubleshooting
-    roles: [senior, lead, architect]
-    status: draft
-    source: Question Bank v1
+    - 'تلميح: اطلب منه تتبع `get(key)` خطوة بخطوة من `hashCode()` حتى حساب موقع الـ bucket ومعالجة التصادم.'
+    - 'تعمّق: لماذا تحول Java 8 الـ bucket من Linked List إلى Red-Black Tree عند 8 عناصر (وبسعة لا تقل عن 64)؟'
+- id: JAVA-COL-L4-06
+  topic: java-core
+  subtopic: collections
+  level: 4
+  type: troubleshooting
+  roles:
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: Question Bank v1
+  en:
+    question: In production, `plainHashMap.get(key)` intermittently returns `null` for keys that were definitely inserted, and during a traffic burst CPU spiked with corrupted bucket state. Keys are custom DTOs. Formulate your hypotheses and verification steps.
+    scenario: Production incident on a shared feature-flag map.
+  ar:
+    question: في الإنتاج، `plainHashMap.get(key)` يُرجع أحياناً `null` لمفاتيح أُدخلت بالتأكيد، ومع ذروة الزيارات ارتفع الـ CPU وتشوّهت البيانات. المفاتيح كائنات DTO مخصصة. ما فرضياتك وكيف تتحقق منها؟
+    scenario: حادثة إنتاج في خريطة إعدادات مشتركة.
+  knowledge_points:
+  - id: kp-concurrent-hashmap-race
+    text: Unsynchronized concurrent resize/put on plain HashMap corrupts buckets and drops writes
+  - id: kp-equals-hashcode-contract
+    text: Broken equals/hashCode contract or mutable key fields
+  strong_indicators:
+  - Identifies both data race on plain HashMap resize/insert and mutable/inconsistent key equals-hashCode, verifying via thread dump, JFR, and code inspection
+  weak_indicators:
+  - Blames Garbage Collection deleting active entries from a strong-referenced HashMap
+  twist_probe:
+    en: The developer replaces `HashMap` with `Collections.synchronizedMap(map)` and writes `if (!map.containsKey(k)) map.put(k, load(k));`. What bug still remains under concurrency?
+    ar: استبدل المطور الخريطة بـ `Collections.synchronizedMap` وكتب `if (!map.containsKey(k)) map.put(k, load(k))`. ما الخلل المتبقي تحت التزامن؟
+  links:
+    easier:
+    - JAVA-COL-L3-05
+    harder:
+    - JAVA-CONC-L3-05
+  evaluation_criteria:
+  - Spots check-then-act race and replaces with `ConcurrentHashMap.computeIfAbsent` (noting not to block recursively inside the mapping function)
+  hints:
     en:
-      question: "In production, `plainHashMap.get(key)` intermittently returns `null` for keys that were definitely inserted, and during a traffic burst CPU spiked with corrupted bucket state. Keys are custom DTOs. Formulate your hypotheses and verification steps."
-      scenario: "Production incident on a shared feature-flag map."
+    - 'Nudge: Separate the two clues: intermittent `null` for an inserted key (key mutation / bad hashCode) vs 100% CPU under concurrency (plain HashMap resize race).'
+    - 'Probe: Ask what diagnostic artifact (`jcmd Thread.print`, heap dump) proves which hypothesis is right.'
     ar:
-      question: "في الإنتاج، `plainHashMap.get(key)` يُرجع أحياناً `null` لمفاتيح أُدخلت بالتأكيد، ومع ذروة الزيارات ارتفع الـ CPU وتشوّهت البيانات. المفاتيح كائنات DTO مخصصة. ما فرضياتك وكيف تتحقق منها؟"
-      scenario: "حادثة إنتاج في خريطة إعدادات مشتركة."
-    knowledge_points:
-      - {id: kp-concurrent-hashmap-race, text: "Unsynchronized concurrent resize/put on plain HashMap corrupts buckets and drops writes"}
-      - {id: kp-equals-hashcode-contract, text: "Broken equals/hashCode contract or mutable key fields"}
-    strong_indicators:
-      - "Identifies both data race on plain HashMap resize/insert and mutable/inconsistent key equals-hashCode, verifying via thread dump, JFR, and code inspection"
-    weak_indicators:
-      - "Blames Garbage Collection deleting active entries from a strong-referenced HashMap"
-    twist_probe:
-      en: "The developer replaces `HashMap` with `Collections.synchronizedMap(map)` and writes `if (!map.containsKey(k)) map.put(k, load(k));`. What bug still remains under concurrency?"
-      ar: "استبدل المطور الخريطة بـ `Collections.synchronizedMap` وكتب `if (!map.containsKey(k)) map.put(k, load(k))`. ما الخلل المتبقي تحت التزامن؟"
-    links:
-      easier: [JAVA-COL-L3-05]
-      harder: [JAVA-CONC-L3-05]
-    evaluation_criteria:
-      - "Spots check-then-act race and replaces with `ConcurrentHashMap.computeIfAbsent` (noting not to block recursively inside the mapping function)"
-
-  - id: JAVA-JVM-L1-01
-    topic: java-core
-    subtopic: jvm-gc
-    level: 1
-    type: teach-back
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: musula.md
+    - 'تلميح: افصل بين الإشارتين: عودة `null` لمفتاح موجود (تعديل المفتاح أو خلل hashCode) مقابل 100% CPU تحت التزامن (تلف `HashMap` غير الآمن).'
+    - 'تعمّق: اسأله أي أداة تشخيص (`jcmd Thread.print` أو Heap Dump) تثبت فرضيته في الإنتاج.'
+- id: JAVA-JVM-L1-01
+  topic: java-core
+  subtopic: jvm-gc
+  level: 1
+  type: teach-back
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: musula.md
+  en:
+    question: 'A junior engineer says: ''Primitives always live on the stack and objects on the heap, so `private int retryCount` inside `OrderProcessor` is stored on the stack.'' Correct their mental model and explain who reclaims each area.'
+    scenario: Mentoring a junior developer confused about JVM runtime memory.
+  ar:
+    question: 'يقول مطور مبتدئ: ''الـ primitives تعيش دائماً في الـ stack والكائنات في الـ heap، لذا الحقل `private int retryCount` داخل كائن `OrderProcessor` يُخزن في الـ stack.'' صحّح هذا المفهوم واشرح كيف تُحرّر كل منطقة.'
+    scenario: توجيه مطور مبتدئ حول توزيع الذاكرة في JVM.
+  knowledge_points:
+  - id: kp-field-on-heap
+    text: Instance primitive fields live inside their enclosing object on the Heap
+  - id: kp-stack-frames
+    text: Per-thread stack frames hold local primitives and object references, popped on method return
+  strong_indicators:
+  - Clarifies local variable vs object field placement and contrasts deterministic stack frame pop with GC reachability
+  weak_indicators:
+  - Agrees that all primitives are on the stack
+  twist_probe:
+    en: Contrast the exact failure symptom of unbounded recursion versus appending items forever to a `static List`.
+    ar: قارن بين العَرَض الدقيق لاستدعاء دالة لنفسها بلا نهاية مقابل إضافة عناصر باستمرار إلى قائمة `static`.
+  links:
+    easier: []
+    harder:
+    - JAVA-JVM-L2-02
+  evaluation_criteria:
+  - Connects recursion to per-thread `StackOverflowError` and static retention to heap `OutOfMemoryError`
+  hints:
     en:
-      question: "A junior engineer says: 'Primitives always live on the stack and objects on the heap, so `private int retryCount` inside `OrderProcessor` is stored on the stack.' Correct their mental model and explain who reclaims each area."
-      scenario: "Mentoring a junior developer confused about JVM runtime memory."
+    - 'Nudge: Ask where the `OrderProcessor` object itself lives, and whether its `int retryCount` field is detached from it.'
+    - 'Probe: Ask how stack memory is freed when a method returns vs how heap objects are reclaimed.'
     ar:
-      question: "يقول مطور مبتدئ: 'الـ primitives تعيش دائماً في الـ stack والكائنات في الـ heap، لذا الحقل `private int retryCount` داخل كائن `OrderProcessor` يُخزن في الـ stack.' صحّح هذا المفهوم واشرح كيف تُحرّر كل منطقة."
-      scenario: "توجيه مطور مبتدئ حول توزيع الذاكرة في JVM."
-    knowledge_points:
-      - {id: kp-field-on-heap, text: "Instance primitive fields live inside their enclosing object on the Heap"}
-      - {id: kp-stack-frames, text: "Per-thread stack frames hold local primitives and object references, popped on method return"}
-    strong_indicators:
-      - "Clarifies local variable vs object field placement and contrasts deterministic stack frame pop with GC reachability"
-    weak_indicators:
-      - "Agrees that all primitives are on the stack"
-    twist_probe:
-      en: "Contrast the exact failure symptom of unbounded recursion versus appending items forever to a `static List`."
-      ar: "قارن بين العَرَض الدقيق لاستدعاء دالة لنفسها بلا نهاية مقابل إضافة عناصر باستمرار إلى قائمة `static`."
-    links:
-      easier: []
-      harder: [JAVA-JVM-L2-02]
-    evaluation_criteria:
-      - "Connects recursion to per-thread `StackOverflowError` and static retention to heap `OutOfMemoryError`"
-
-  - id: JAVA-JVM-L2-02
-    topic: java-core
-    subtopic: jvm-gc
-    level: 2
-    type: troubleshooting
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: musula.md
+    - 'تلميح: اسأله أين يعيش كائن `OrderProcessor` نفسه، وهل يمكن فصل حقله `int retryCount` عن الكائن؟'
+    - 'تعمّق: اسأله كيف تُحرر ذاكرة الـ Stack عند انتهاء الدالة مقارنة بتحرير الكائنات على الـ Heap.'
+- id: JAVA-JVM-L2-02
+  topic: java-core
+  subtopic: jvm-gc
+  level: 2
+  type: troubleshooting
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: musula.md
+  en:
+    question: A developer adds `System.gc()` at the end of every file-import request 'to keep memory clean', and API p99 latency jumps from 40 ms to 1.4 seconds. What does `System.gc()` actually trigger, and how do you prove it is the culprit?
+    scenario: Periodic multi-second stop-the-world stalls on an import service.
+  ar:
+    question: أضاف مطور `System.gc()` بعد كل طلب استيراد ملف 'لتنظيف الذاكرة'، فقفز زمن الاستجابة p99 من 40ms إلى 1.4 ثانية. ماذا يفعل `System.gc()` فعلياً وكيف تثبت بالدليل أنه السبب؟
+    scenario: توقفات مفاجئة في خدمة استيراد ملفات.
+  knowledge_points:
+  - id: kp-explicit-gc-stw
+    text: System.gc() typically triggers a Full GC / Stop-The-World collection (unless -XX:+ExplicitGCInvokesConcurrent or -XX:+DisableExplicitGC)
+  - id: kp-gc-logs
+    text: Unified GC logging (-Xlog:gc*) or JFR shows 'System.gc()' as pause cause
+  strong_indicators:
+  - Checks `-Xlog:gc*` / JFR pause cause `System.gc()` and removes the call or sets `-XX:+DisableExplicitGC`
+  weak_indicators:
+  - Says 'System.gc() is only a hint so it does nothing harmful'
+  twist_probe:
+    en: You enable `-XX:+DisableExplicitGC`, and days later the container is killed by Linux OOM even though Java heap is half empty. The app uses heavy NIO `ByteBuffer.allocateDirect`. Why?
+    ar: فعّلت `-XX:+DisableExplicitGC`، وبعد أيام قتل نظام Linux الحاوية بسبب OOM رغم أن الـ Heap نصف فارغ، والتطبيق يستخدم `ByteBuffer.allocateDirect` بكثافة. لماذا؟
+  links:
+    easier:
+    - JAVA-JVM-L1-01
+    harder:
+    - JAVA-JVM-L3-03
+  evaluation_criteria:
+  - Explains off-heap direct buffer reclamation pressure and `-XX:MaxDirectMemorySize`
+  hints:
     en:
-      question: "A developer adds `System.gc()` at the end of every file-import request 'to keep memory clean', and API p99 latency jumps from 40 ms to 1.4 seconds. What does `System.gc()` actually trigger, and how do you prove it is the culprit?"
-      scenario: "Periodic multi-second stop-the-world stalls on an import service."
+    - 'Nudge: Ask what kind of GC cycle `System.gc()` typically triggers by default (Stop-The-World Full GC).'
+    - 'Probe: Ask which JVM flag prints GC pause causes (`-Xlog:gc*`) so they don''t have to guess.'
     ar:
-      question: "أضاف مطور `System.gc()` بعد كل طلب استيراد ملف 'لتنظيف الذاكرة'، فقفز زمن الاستجابة p99 من 40ms إلى 1.4 ثانية. ماذا يفعل `System.gc()` فعلياً وكيف تثبت بالدليل أنه السبب؟"
-      scenario: "توقفات مفاجئة في خدمة استيراد ملفات."
-    knowledge_points:
-      - {id: kp-explicit-gc-stw, text: "System.gc() typically triggers a Full GC / Stop-The-World collection (unless -XX:+ExplicitGCInvokesConcurrent or -XX:+DisableExplicitGC)"}
-      - {id: kp-gc-logs, text: "Unified GC logging (-Xlog:gc*) or JFR shows 'System.gc()' as pause cause"}
-    strong_indicators:
-      - "Checks `-Xlog:gc*` / JFR pause cause `System.gc()` and removes the call or sets `-XX:+DisableExplicitGC`"
-    weak_indicators:
-      - "Says 'System.gc() is only a hint so it does nothing harmful'"
-    twist_probe:
-      en: "You enable `-XX:+DisableExplicitGC`, and days later the container is killed by Linux OOM even though Java heap is half empty. The app uses heavy NIO `ByteBuffer.allocateDirect`. Why?"
-      ar: "فعّلت `-XX:+DisableExplicitGC`، وبعد أيام قتل نظام Linux الحاوية بسبب OOM رغم أن الـ Heap نصف فارغ، والتطبيق يستخدم `ByteBuffer.allocateDirect` بكثافة. لماذا؟"
-    links:
-      easier: [JAVA-JVM-L1-01]
-      harder: [JAVA-JVM-L3-03]
-    evaluation_criteria:
-      - "Explains off-heap direct buffer reclamation pressure and `-XX:MaxDirectMemorySize`"
-
-  - id: JAVA-JVM-L3-03
-    topic: java-core
-    subtopic: jvm-gc
-    level: 3
-    type: scenario
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: musula.md
+    - 'تلميح: اسأله ما نوع دورة GC التي يطلقها `System.gc()` افتراضياً (توقف كامل Stop-The-World Full GC)؟'
+    - 'تعمّق: اسأله أي خيار في JVM يعرض سبب كل توقف GC في السجلات (`-Xlog:gc*`) لإثبات السبب بالدليل.'
+- id: JAVA-JVM-L3-03
+  topic: java-core
+  subtopic: jvm-gc
+  level: 3
+  type: scenario
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: musula.md
+  en:
+    question: During a migration from legacy Java 7 to Java 21, ops notices `-XX:MaxPermSize` is rejected and RSS memory climbs steadily in a plugin service that dynamically loads Groovy/bytecode classes. What changed in JVM memory layout and what must be bounded?
+    scenario: Container RSS memory growth exceeding pod limits despite a fixed `-Xmx2g`.
+  ar:
+    question: أثناء الترقية إلى Java 21، لاحظ الفريق رفض الخيار `-XX:MaxPermSize` مع ارتفاع مستمر في ذاكرة العملية RSS في خدمة تحمّل Classes ديناميكياً رغم تثبيت `-Xmx2g`. ما الذي تغير في ذاكرة JVM وما المناطق التي يجب ضبطها؟
+    scenario: نمو ذاكرة الحاوية خارج حدود الـ Heap.
+  knowledge_points:
+  - id: kp-metaspace
+    text: PermGen removed in Java 8; Metaspace stores class metadata in native memory (unbounded by default without -XX:MaxMetaspaceSize)
+  - id: kp-non-heap-regions
+    text: RSS includes Heap + Metaspace + Thread stacks (-Xss * threads) + CodeCache + Direct buffers + GC native structures
+  strong_indicators:
+  - Lists non-heap native consumers (`Metaspace`, thread stacks, direct buffers, code cache) and uses Native Memory Tracking (`-XX:NativeMemoryTracking=summary`)
+  weak_indicators:
+  - Still thinks PermGen exists or believes `-Xmx` caps total JVM process memory
+  twist_probe:
+    en: Your Kubernetes pod memory limit is `2Gi`. Why is setting `-Xmx2g` a guaranteed recipe for `OOMKilled`?
+    ar: حد الذاكرة للـ Pod في Kubernetes هو `2Gi`. لماذا يؤدي ضبط `-Xmx2g` حتماً إلى قتل الحاوية بـ `OOMKilled`؟
+  links:
+    easier:
+    - JAVA-JVM-L2-02
+    harder:
+    - JAVA-JVM-L4-04
+  evaluation_criteria:
+  - Leaves 25–30% headroom (`-XX:MaxRAMPercentage=70.0`) for Metaspace, stacks, and native overhead
+  hints:
     en:
-      question: "During a migration from legacy Java 7 to Java 21, ops notices `-XX:MaxPermSize` is rejected and RSS memory climbs steadily in a plugin service that dynamically loads Groovy/bytecode classes. What changed in JVM memory layout and what must be bounded?"
-      scenario: "Container RSS memory growth exceeding pod limits despite a fixed `-Xmx2g`."
+    - 'Nudge: Remind them `-Xmx` only caps the Java Heap — ask what else inside a JVM process consumes native OS RAM.'
+    - 'Probe: Ask which flag caps Metaspace and which tool (`NativeMemoryTracking`) breaks down off-heap RSS.'
     ar:
-      question: "أثناء الترقية إلى Java 21، لاحظ الفريق رفض الخيار `-XX:MaxPermSize` مع ارتفاع مستمر في ذاكرة العملية RSS في خدمة تحمّل Classes ديناميكياً رغم تثبيت `-Xmx2g`. ما الذي تغير في ذاكرة JVM وما المناطق التي يجب ضبطها؟"
-      scenario: "نمو ذاكرة الحاوية خارج حدود الـ Heap."
-    knowledge_points:
-      - {id: kp-metaspace, text: "PermGen removed in Java 8; Metaspace stores class metadata in native memory (unbounded by default without -XX:MaxMetaspaceSize)"}
-      - {id: kp-non-heap-regions, text: "RSS includes Heap + Metaspace + Thread stacks (-Xss * threads) + CodeCache + Direct buffers + GC native structures"}
-    strong_indicators:
-      - "Lists non-heap native consumers (`Metaspace`, thread stacks, direct buffers, code cache) and uses Native Memory Tracking (`-XX:NativeMemoryTracking=summary`)"
-    weak_indicators:
-      - "Still thinks PermGen exists or believes `-Xmx` caps total JVM process memory"
-    twist_probe:
-      en: "Your Kubernetes pod memory limit is `2Gi`. Why is setting `-Xmx2g` a guaranteed recipe for `OOMKilled`?"
-      ar: "حد الذاكرة للـ Pod في Kubernetes هو `2Gi`. لماذا يؤدي ضبط `-Xmx2g` حتماً إلى قتل الحاوية بـ `OOMKilled`؟"
-    links:
-      easier: [JAVA-JVM-L2-02]
-      harder: [JAVA-JVM-L4-04]
-    evaluation_criteria:
-      - "Leaves 25–30% headroom (`-XX:MaxRAMPercentage=70.0`) for Metaspace, stacks, and native overhead"
-
-  - id: JAVA-JVM-L4-04
-    topic: java-core
-    subtopic: jvm-gc
-    level: 4
-    type: troubleshooting
-    roles: [senior, lead, architect]
-    status: draft
-    source: Question Bank v1
+    - 'تلميح: ذكّره أن `-Xmx` يقيّد الـ Heap فقط — واسأله ما المناطق الأخرى التي تستهلك ذاكرة نظام التشغيل الأصلية (Native RAM)؟'
+    - 'تعمّق: اسأله ما الخيار الذي يحدد سقف Metaspace وما الأداة (`NativeMemoryTracking`) لتفصيل استهلاك الذاكرة.'
+- id: JAVA-JVM-L4-04
+  topic: java-core
+  subtopic: jvm-gc
+  level: 4
+  type: troubleshooting
+  roles:
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: Question Bank v1
+  en:
+    question: 'A Java 21 microservice''s Old Gen post-GC baseline climbs 150 MB every day until `OutOfMemoryError: Java heap space` crashes it on day 5. Walk through your exact investigation workflow without guessing.'
+    scenario: Slow memory leak in a high-volume order-enrichment service.
+  ar:
+    question: 'الحد الأدنى لـ Old Gen بعد كل GC يرتفع بمقدار 150MB يومياً في خدمة Java 21 حتى تنهار في اليوم الخامس بـ `OutOfMemoryError: Java heap space`. اشرح خطوات التحقيق العملية بدقة دون تخمين.'
+    scenario: تسرب ذاكرة بطيء في خدمة إثراء الطلبات.
+  knowledge_points:
+  - id: kp-heap-dump
+    text: Capture heap dump (-XX:+HeapDumpOnOutOfMemoryError or jcmd GC.heap_dump) or JFR OldObjectSample
+  - id: kp-dominator-tree
+    text: Inspect Dominator Tree & Path to GC Roots in Eclipse MAT to find retaining reference
+  - id: kp-leak-patterns
+    text: Unbounded caches, ThreadLocal in pooled threads without remove(), unclosed streams/listeners
+  strong_indicators:
+  - Uses `jcmd` / JFR `OldObjectSample` + Eclipse MAT Dominator Tree -> Path to GC Roots
+  weak_indicators:
+  - Suggests doubling `-Xmx` or changing GC collector to fix a true object retention leak
+  twist_probe:
+    en: The production heap dump is 16 GB, contains customer PII, and cannot be downloaded to developer laptops. How do you analyze it safely?
+    ar: حجم الـ heap dump هو 16GB ويحتوي على بيانات عملاء حساسة ولا يُسمح بتحميله على أجهزة المطورين. كيف تحلله بأمان؟
+  links:
+    easier:
+    - JAVA-JVM-L3-03
+    harder:
+    - JAVA-CONC-L4-07
+  evaluation_criteria:
+  - Runs headless Eclipse MAT (`ParseHeapDump.sh`), `jcmd GC.class_histogram` diff, or low-overhead JFR `OldObjectSample` inside an isolated ephemeral bastion
+  hints:
     en:
-      question: "A Java 21 microservice's Old Gen post-GC baseline climbs 150 MB every day until `OutOfMemoryError: Java heap space` crashes it on day 5. Walk through your exact investigation workflow without guessing."
-      scenario: "Slow memory leak in a high-volume order-enrichment service."
+    - 'Nudge: Ask how to confirm it''s a real leak (Old Gen baseline rising after Full GC) before capturing a heap dump.'
+    - 'Probe: Once they open Eclipse MAT, ask which view (`Dominator Tree` -> `Path to GC Roots`) identifies the retaining owner.'
     ar:
-      question: "الحد الأدنى لـ Old Gen بعد كل GC يرتفع بمقدار 150MB يومياً في خدمة Java 21 حتى تنهار في اليوم الخامس بـ `OutOfMemoryError: Java heap space`. اشرح خطوات التحقيق العملية بدقة دون تخمين."
-      scenario: "تسرب ذاكرة بطيء في خدمة إثراء الطلبات."
-    knowledge_points:
-      - {id: kp-heap-dump, text: "Capture heap dump (-XX:+HeapDumpOnOutOfMemoryError or jcmd GC.heap_dump) or JFR OldObjectSample"}
-      - {id: kp-dominator-tree, text: "Inspect Dominator Tree & Path to GC Roots in Eclipse MAT to find retaining reference"}
-      - {id: kp-leak-patterns, text: "Unbounded caches, ThreadLocal in pooled threads without remove(), unclosed streams/listeners"}
-    strong_indicators:
-      - "Uses `jcmd` / JFR `OldObjectSample` + Eclipse MAT Dominator Tree -> Path to GC Roots"
-    weak_indicators:
-      - "Suggests doubling `-Xmx` or changing GC collector to fix a true object retention leak"
-    twist_probe:
-      en: "The production heap dump is 16 GB, contains customer PII, and cannot be downloaded to developer laptops. How do you analyze it safely?"
-      ar: "حجم الـ heap dump هو 16GB ويحتوي على بيانات عملاء حساسة ولا يُسمح بتحميله على أجهزة المطورين. كيف تحلله بأمان؟"
-    links:
-      easier: [JAVA-JVM-L3-03]
-      harder: [JAVA-CONC-L4-07]
-    evaluation_criteria:
-      - "Runs headless Eclipse MAT (`ParseHeapDump.sh`), `jcmd GC.class_histogram` diff, or low-overhead JFR `OldObjectSample` inside an isolated ephemeral bastion"
-
-  - id: JAVA-EXC-L2-01
-    topic: java-core
-    subtopic: exceptions-modern
-    level: 2
-    type: code-reading
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: workfall second interview.md
+    - 'تلميح: اسأله كيف يتأكد أنه تسرب حقيقي (ارتفاع قاع Old Gen بعد كل Full GC) قبل أخذ Heap Dump.'
+    - 'تعمّق: عند فتح Eclipse MAT، أي شاشة (`Dominator Tree` ثم `Path to GC Roots`) تكشف الكائن المحتجز للذاكرة؟'
+- id: JAVA-EXC-L2-01
+  topic: java-core
+  subtopic: exceptions-modern
+  level: 2
+  type: code-reading
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: workfall second interview.md
+  en:
+    question: 'Review this snippet: `try { repo.save(order); } catch (Exception e) { log.error("failed: " + e.getMessage()); } finally { return fallbackOrder; }`. Identify every production hazard here.'
+    scenario: Silent data loss reported in order creation.
+  ar:
+    question: 'راجع هذا الكود: `try { repo.save(order); } catch (Exception e) { log.error("failed: " + e.getMessage()); } finally { return fallbackOrder; }`. استخرج كل المخاطر الإنتاجية فيه.'
+    scenario: فقدان صامت للطلبات في بيئة الإنتاج.
+  knowledge_points:
+  - id: kp-finally-return
+    text: return inside finally swallows any uncaught Throwable/Error and masks failures
+  - id: kp-lost-stacktrace
+    text: Logging only e.getMessage() discards stack trace & root cause
+  - id: kp-broad-catch
+    text: Catching raw Exception intercepts InterruptedException and runtime bugs
+  strong_indicators:
+  - Catches the `return` in `finally` swallowing exceptions, lost stack trace, and broken `@Transactional` rollback visibility
+  weak_indicators:
+  - Only comments on code formatting or suggests catching `Throwable`
+  twist_probe:
+    en: You wrap a checked `IOException` into a custom checked `InvoiceExportException` and throw it out of a Spring `@Transactional` method. Does the DB transaction roll back by default?
+    ar: قمت بتغليف `IOException` داخل استثناء checked مخصص `InvoiceExportException` ورميته من دالة `@Transactional`. هل يقوم Spring بعمل rollback افتراضياً؟
+  links:
+    easier: []
+    harder:
+    - JAVA-FP-L3-04
+  evaluation_criteria:
+  - Knows Spring rolls back by default ONLY on `RuntimeException` and `Error` unless `rollbackFor = Exception.class` is set
+  hints:
     en:
-      question: "Review this snippet: `try { repo.save(order); } catch (Exception e) { log.error(\"failed: \" + e.getMessage()); } finally { return fallbackOrder; }`. Identify every production hazard here."
-      scenario: "Silent data loss reported in order creation."
+    - 'Nudge: Ask them to trace what happens when `repo.save(order)` throws `DataAccessException` and execution enters `finally { return ...; }`.'
+    - 'Probe: Ask what the caller and Spring `@Transactional` see when `finally` executes a `return` statement.'
     ar:
-      question: "راجع هذا الكود: `try { repo.save(order); } catch (Exception e) { log.error(\"failed: \" + e.getMessage()); } finally { return fallbackOrder; }`. استخرج كل المخاطر الإنتاجية فيه."
-      scenario: "فقدان صامت للطلبات في بيئة الإنتاج."
-    knowledge_points:
-      - {id: kp-finally-return, text: "return inside finally swallows any uncaught Throwable/Error and masks failures"}
-      - {id: kp-lost-stacktrace, text: "Logging only e.getMessage() discards stack trace & root cause"}
-      - {id: kp-broad-catch, text: "Catching raw Exception intercepts InterruptedException and runtime bugs"}
-    strong_indicators:
-      - "Catches the `return` in `finally` swallowing exceptions, lost stack trace, and broken `@Transactional` rollback visibility"
-    weak_indicators:
-      - "Only comments on code formatting or suggests catching `Throwable`"
-    twist_probe:
-      en: "You wrap a checked `IOException` into a custom checked `InvoiceExportException` and throw it out of a Spring `@Transactional` method. Does the DB transaction roll back by default?"
-      ar: "قمت بتغليف `IOException` داخل استثناء checked مخصص `InvoiceExportException` ورميته من دالة `@Transactional`. هل يقوم Spring بعمل rollback افتراضياً؟"
-    links:
-      easier: []
-      harder: [JAVA-FP-L3-04]
-    evaluation_criteria:
-      - "Knows Spring rolls back by default ONLY on `RuntimeException` and `Error` unless `rollbackFor = Exception.class` is set"
-
-  - id: JAVA-FP-L3-04
-    topic: java-core
-    subtopic: exceptions-modern
-    level: 3
-    type: troubleshooting
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: Question Bank v1
+    - 'تلميح: اطلب منه تتبع ما يحدث لو رمى `repo.save(order)` استثناءً ثم دخل التنفيذ إلى `finally { return ...; }`.'
+    - 'تعمّق: ماذا يرى المستدعي وماذا يرى Spring `@Transactional` عندما يحتوي `finally` على `return`؟'
+- id: JAVA-FP-L3-04
+  topic: java-core
+  subtopic: exceptions-modern
+  level: 3
+  type: troubleshooting
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: Question Bank v1
+  en:
+    question: A developer changes `.stream()` to `.parallelStream()` inside a Spring REST controller that calls a fraud-check HTTP endpoint for each item, and collects results via `.forEach(results::add)` into an `ArrayList`. Under load, requests hang AND throw `ArrayIndexOutOfBoundsException`. Why?
+    scenario: Severe production outage after a two-line 'performance optimization'.
+  ar:
+    question: غيّر مطور `.stream()` إلى `.parallelStream()` داخل REST controller يستدعي خدمة HTTP خارجية لكل عنصر، ويجمع النتائج بـ `.forEach(results::add)` في `ArrayList`. تحت الضغط تعلقت الطلبات وظهرت `ArrayIndexOutOfBoundsException`. اشرح السببين.
+    scenario: عطل إنتاج حاد بعد محاولة تسريع الكود.
+  knowledge_points:
+  - id: kp-common-forkjoin
+    text: parallelStream shares ForkJoinPool.commonPool() across the whole JVM; blocking I/O starves all callers
+  - id: kp-shared-mutable-sink
+    text: Mutating unsynchronized ArrayList from parallel threads causes data races; use .toList() / collect()
+  strong_indicators:
+  - Explains `ForkJoinPool.commonPool()` starvation on blocking I/O AND data race in `ArrayList.add`, proposing `CompletableFuture` with a dedicated executor or Java 21 Virtual Threads
+  weak_indicators:
+  - Only says 'make results a synchronizedList' while leaving blocking HTTP calls on `parallelStream()`
+  twist_probe:
+    en: In Java 21, you move those blocking HTTP calls onto Virtual Threads (`Executors.newVirtualThreadPerTaskExecutor()`), but one legacy library wraps the socket call in a `synchronized` block. What happens in Java 21, and how do you detect it?
+    ar: في Java 21 نقلت الاستدعاءات الحاظرة إلى Virtual Threads، لكن مكتبة قديمة تحيط استدعاء الشبكة بـ `synchronized`. ماذا يحدث في Java 21 وكيف تكتشفه؟
+  links:
+    easier:
+    - JAVA-EXC-L2-01
+    harder:
+    - JAVA-CONC-L3-06
+  evaluation_criteria:
+  - Explains carrier thread pinning on `synchronized` blocking I/O in Java 21 (`-Djdk.tracePinnedThreads=short` / JFR `jdk.VirtualThreadPinned`) and replacing with `ReentrantLock`
+  hints:
     en:
-      question: "A developer changes `.stream()` to `.parallelStream()` inside a Spring REST controller that calls a fraud-check HTTP endpoint for each item, and collects results via `.forEach(results::add)` into an `ArrayList`. Under load, requests hang AND throw `ArrayIndexOutOfBoundsException`. Why?"
-      scenario: "Severe production outage after a two-line 'performance optimization'."
+    - 'Nudge: Ask which thread pool `parallelStream()` uses by default and how many threads it has.'
+    - 'Probe: Ask why `ArrayList.add()` is unsafe when called concurrently from `forEach` instead of `.toList()`.'
     ar:
-      question: "غيّر مطور `.stream()` إلى `.parallelStream()` داخل REST controller يستدعي خدمة HTTP خارجية لكل عنصر، ويجمع النتائج بـ `.forEach(results::add)` في `ArrayList`. تحت الضغط تعلقت الطلبات وظهرت `ArrayIndexOutOfBoundsException`. اشرح السببين."
-      scenario: "عطل إنتاج حاد بعد محاولة تسريع الكود."
-    knowledge_points:
-      - {id: kp-common-forkjoin, text: "parallelStream shares ForkJoinPool.commonPool() across the whole JVM; blocking I/O starves all callers"}
-      - {id: kp-shared-mutable-sink, text: "Mutating unsynchronized ArrayList from parallel threads causes data races; use .toList() / collect()"}
-    strong_indicators:
-      - "Explains `ForkJoinPool.commonPool()` starvation on blocking I/O AND data race in `ArrayList.add`, proposing `CompletableFuture` with a dedicated executor or Java 21 Virtual Threads"
-    weak_indicators:
-      - "Only says 'make results a synchronizedList' while leaving blocking HTTP calls on `parallelStream()`"
-    twist_probe:
-      en: "In Java 21, you move those blocking HTTP calls onto Virtual Threads (`Executors.newVirtualThreadPerTaskExecutor()`), but one legacy library wraps the socket call in a `synchronized` block. What happens in Java 21, and how do you detect it?"
-      ar: "في Java 21 نقلت الاستدعاءات الحاظرة إلى Virtual Threads، لكن مكتبة قديمة تحيط استدعاء الشبكة بـ `synchronized`. ماذا يحدث في Java 21 وكيف تكتشفه؟"
-    links:
-      easier: [JAVA-EXC-L2-01]
-      harder: [JAVA-CONC-L3-06]
-    evaluation_criteria:
-      - "Explains carrier thread pinning on `synchronized` blocking I/O in Java 21 (`-Djdk.tracePinnedThreads=short` / JFR `jdk.VirtualThreadPinned`) and replacing with `ReentrantLock`"
-
-  - id: JAVA-CONC-L1-01
-    topic: java-core
-    subtopic: concurrency
-    level: 1
-    type: scenario
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: nigeria.md
+    - 'تلميح: اسأله أي Thread Pool يستخدمه `parallelStream()` افتراضياً وكم عدد خيوطه؟'
+    - 'تعمّق: اسأله لماذا يُعد `ArrayList.add()` غير آمن داخل `forEach` المتوازية مقارنة باستخدام `.toList()`؟'
+- id: JAVA-CONC-L1-01
+  topic: java-core
+  subtopic: concurrency
+  level: 1
+  type: scenario
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: nigeria.md
+  en:
+    question: An order service keeps `private static long processedOrders = 0;` and every request thread executes `processedOrders++`. After 100,000 requests, the counter shows 94,312. Walk through what happened at the CPU/thread level.
+    scenario: Inaccurate metrics counter in a multi-threaded web application.
+  ar:
+    question: تحتفظ خدمة طلبات بالمتغير `private static long processedOrders = 0;` وكل Thread طلب ينفذ `processedOrders++`. بعد 100,000 طلب ظهر الرقم 94,312 فقط. اشرح ما حدث على مستوى الـ Threads.
+    scenario: عداد إحصائيات غير دقيق في تطبيق متعدد الخيوط.
+  knowledge_points:
+  - id: kp-race
+    text: Read-modify-write (processedOrders++) is three steps, causing lost updates under interleaving
+  - id: kp-visibility
+    text: Lack of happens-before / memory visibility across CPU caches
+  strong_indicators:
+  - Traces a two-thread read-increment-write interleaving AND mentions visibility (`AtomicLong` or `LongAdder`)
+  weak_indicators:
+  - Says 'just add volatile' or 'use synchronized everywhere' without tracing why `++` loses updates
+  misconceptions:
+  - Believes `volatile` makes `count++` atomic
+  twist_probe:
+    en: Now only ONE background thread writes to `processedOrders`, and a dashboard thread only reads it. Do you still need synchronization or `volatile`?
+    ar: الآن Thread واحد فقط يحدّث العداد، وThread لوحة المراقبة يقرؤه فقط دون كتابة. هل ما زلت تحتاج `volatile` أو تزامن؟
+  links:
+    followups:
+    - to: JAVA-CONC-L2-02
+      when: strong
+      probes:
+      - kp-race
+    - to: JAVA-CONC-L3-04
+      when: partial
+      probes:
+      - kp-visibility
+    easier: []
+    harder:
+    - JAVA-CONC-L2-02
+  evaluation_criteria:
+  - Explains visibility requirement (without `volatile`, reader thread may see stale cached values indefinitely)
+  hints:
     en:
-      question: "An order service keeps `private static long processedOrders = 0;` and every request thread executes `processedOrders++`. After 100,000 requests, the counter shows 94,312. Walk through what happened at the CPU/thread level."
-      scenario: "Inaccurate metrics counter in a multi-threaded web application."
+    - 'Nudge: Ask them to break `processedOrders++` into 3 CPU operations (read -> add 1 -> write) and interleave two threads.'
+    - 'Probe: If they say `volatile`, ask whether `volatile` makes read-modify-write atomic.'
     ar:
-      question: "تحتفظ خدمة طلبات بالمتغير `private static long processedOrders = 0;` وكل Thread طلب ينفذ `processedOrders++`. بعد 100,000 طلب ظهر الرقم 94,312 فقط. اشرح ما حدث على مستوى الـ Threads."
-      scenario: "عداد إحصائيات غير دقيق في تطبيق متعدد الخيوط."
-    knowledge_points:
-      - {id: kp-race, text: "Read-modify-write (processedOrders++) is three steps, causing lost updates under interleaving"}
-      - {id: kp-visibility, text: "Lack of happens-before / memory visibility across CPU caches"}
-    strong_indicators:
-      - "Traces a two-thread read-increment-write interleaving AND mentions visibility (`AtomicLong` or `LongAdder`)"
-    weak_indicators:
-      - "Says 'just add volatile' or 'use synchronized everywhere' without tracing why `++` loses updates"
-    misconceptions:
-      - "Believes `volatile` makes `count++` atomic"
-    twist_probe:
-      en: "Now only ONE background thread writes to `processedOrders`, and a dashboard thread only reads it. Do you still need synchronization or `volatile`?"
-      ar: "الآن Thread واحد فقط يحدّث العداد، وThread لوحة المراقبة يقرؤه فقط دون كتابة. هل ما زلت تحتاج `volatile` أو تزامن؟"
-    links:
-      followups: [{to: JAVA-CONC-L2-02, when: strong, probes: [kp-race]}, {to: JAVA-CONC-L3-04, when: partial, probes: [kp-visibility]}]
-      easier: []
-      harder: [JAVA-CONC-L2-02]
-    evaluation_criteria:
-      - "Explains visibility requirement (without `volatile`, reader thread may see stale cached values indefinitely)"
-
-  - id: JAVA-CONC-L2-02
-    topic: java-core
-    subtopic: concurrency
-    level: 2
-    type: troubleshooting
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: musula.md
+    - 'تلميح: اطلب منه تفكيك `processedOrders++` إلى 3 خطوات (قراءة -> زيادة -> كتابة) وتتبع تداخل خيطين معاً.'
+    - 'تعمّق: إذا اقترح `volatile`، اسأله هل `volatile` يجعل عملية القراءة-التعديل-الكتابة ذرية (Atomic)؟'
+- id: JAVA-CONC-L2-02
+  topic: java-core
+  subtopic: concurrency
+  level: 2
+  type: troubleshooting
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: musula.md
+  en:
+    question: Thread 1 transfers funds from Account A to Account B while Thread 2 transfers from Account B to Account A; each locks `fromAccount` then `toAccount`. Under load, worker threads freeze forever with 0% CPU. How do you confirm the root cause in production and fix it?
+    scenario: Hung HTTP worker pool in a wallet transfer service.
+  ar:
+    question: يحوّل Thread 1 مبلغاً من الحساب A إلى B بينما يحوّل Thread 2 من B إلى A، وكل منهما يقفل حساب المصدر ثم الوجهة. تحت الضغط تتجمد الـ Threads تماماً مع 0% CPU. كيف تثبت السبب في الإنتاج وكيف تصلحه جذرياً؟
+    scenario: تجمد خيوط المعالجة في خدمة تحويلات مالية.
+  knowledge_points:
+  - id: kp-deadlock-dump
+    text: Circular wait deadlock confirmed via jstack / jcmd Thread.print
+  - id: kp-lock-ordering
+    text: Deterministic global lock ordering (e.g., sort by accountId) breaks circular wait
+  strong_indicators:
+  - Captures thread dump (`jcmd <pid> Thread.print`), identifies lock cycle, and enforces deterministic lock ordering by account ID
+  weak_indicators:
+  - Suggests `Thread.yield()` or `Thread.sleep()` to avoid deadlocks
+  misconceptions:
+  - Thinks `Thread.yield()` releases held intrinsic locks
+  twist_probe:
+    en: What if two accounts happen to have the exact same `System.identityHashCode` or you lock at the database row level with `SELECT ... FOR UPDATE` across batch transfers?
+    ar: ماذا لو نقلت القفل إلى قاعدة البيانات باستخدام `SELECT ... FOR UPDATE` على دفعة تحويلات؛ هل يمكن أن يحدث نفس الـ Deadlock وكيف تمنعه؟
+  links:
+    easier:
+    - JAVA-CONC-L1-01
+    harder:
+    - JAVA-CONC-L3-04
+  evaluation_criteria:
+  - Applies the same canonical ID sorting before acquiring DB row locks
+  hints:
     en:
-      question: "Thread 1 transfers funds from Account A to Account B while Thread 2 transfers from Account B to Account A; each locks `fromAccount` then `toAccount`. Under load, worker threads freeze forever with 0% CPU. How do you confirm the root cause in production and fix it?"
-      scenario: "Hung HTTP worker pool in a wallet transfer service."
+    - 'Nudge: Ask them to draw which lock Thread 1 holds and waits for vs Thread 2, then ask how to guarantee both threads acquire locks in the same order.'
+    - 'Probe: Ask for the exact production command (`jstack` / `jcmd <pid> Thread.print`) that reports a Java-level deadlock.'
     ar:
-      question: "يحوّل Thread 1 مبلغاً من الحساب A إلى B بينما يحوّل Thread 2 من B إلى A، وكل منهما يقفل حساب المصدر ثم الوجهة. تحت الضغط تتجمد الـ Threads تماماً مع 0% CPU. كيف تثبت السبب في الإنتاج وكيف تصلحه جذرياً؟"
-      scenario: "تجمد خيوط المعالجة في خدمة تحويلات مالية."
-    knowledge_points:
-      - {id: kp-deadlock-dump, text: "Circular wait deadlock confirmed via jstack / jcmd Thread.print"}
-      - {id: kp-lock-ordering, text: "Deterministic global lock ordering (e.g., sort by accountId) breaks circular wait"}
-    strong_indicators:
-      - "Captures thread dump (`jcmd <pid> Thread.print`), identifies lock cycle, and enforces deterministic lock ordering by account ID"
-    weak_indicators:
-      - "Suggests `Thread.yield()` or `Thread.sleep()` to avoid deadlocks"
-    misconceptions:
-      - "Thinks `Thread.yield()` releases held intrinsic locks"
-    twist_probe:
-      en: "What if two accounts happen to have the exact same `System.identityHashCode` or you lock at the database row level with `SELECT ... FOR UPDATE` across batch transfers?"
-      ar: "ماذا لو نقلت القفل إلى قاعدة البيانات باستخدام `SELECT ... FOR UPDATE` على دفعة تحويلات؛ هل يمكن أن يحدث نفس الـ Deadlock وكيف تمنعه؟"
-    links:
-      easier: [JAVA-CONC-L1-01]
-      harder: [JAVA-CONC-L3-04]
-    evaluation_criteria:
-      - "Applies the same canonical ID sorting before acquiring DB row locks"
-
-  - id: JAVA-CONC-L3-04
-    topic: java-core
-    subtopic: concurrency
-    level: 3
-    type: troubleshooting
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: musula.md
+    - 'تلميح: اطلب منه تحديد القفل الذي يمسكه Thread 1 والذي ينتظره مقابل Thread 2، وكيف نضمن نفس ترتيب الأقفال دائماً.'
+    - 'تعمّق: اسأله عن الأمر الفعلي في الإنتاج (`jstack` أو `jcmd Thread.print`) الذي يكشف الـ Deadlock.'
+- id: JAVA-CONC-L3-04
+  topic: java-core
+  subtopic: concurrency
+  level: 3
+  type: troubleshooting
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: musula.md
+  en:
+    question: A background consumer runs `while (!stopped) { pollBatch(); }` where `boolean stopped = false;` is a plain field. On shutdown, main thread sets `stopped = true`, yet in production the worker never exits. Why did it work in local debug mode?
+    scenario: Graceful shutdown timeout forcing SIGKILL on deployments.
+  ar:
+    question: يعمل Thread خلفي في حلقة `while (!stopped) { pollBatch(); }` حيث `boolean stopped` حقل عادي. عند الإيقاف يضبط Thread آخر `stopped = true` لكن العامل لا يتوقف أبداً في الإنتاج رغم أنه توقف في وضع Debug محلياً. لماذا؟
+    scenario: فشل الإيقاف الآمن للخدمة عند النشر.
+  knowledge_points:
+  - id: kp-jmm-hoisting
+    text: Without happens-before (volatile/AtomicBoolean), C2 JIT hoists the non-volatile read out of the loop
+  - id: kp-interruption
+    text: Cooperative cancellation also requires Thread.interrupt() if pollBatch() blocks
+  strong_indicators:
+  - Explains JMM happens-before, JIT read hoisting in optimized server builds, AND cooperative `interrupt()` if `pollBatch()` blocks on I/O
+  weak_indicators:
+  - Starts talking about Young Generation, Old Generation, and Garbage Collection when asked about the Java Memory Model
+  misconceptions:
+  - Confuses the Java Memory Model (JMM) with JVM Heap/Stack regions
+  twist_probe:
+    en: You mark `stopped` as `volatile`, yet shutdown still hangs for 60 seconds when `pollBatch()` is blocked inside `blockingQueue.take()`. Why wasn't `volatile` enough?
+    ar: جعلت `stopped` من نوع `volatile`، ومع ذلك يظل الإيقاف معلقاً 60 ثانية عندما يكون العامل منتظراً داخل `blockingQueue.take()`. لماذا لم يكفِ `volatile`؟
+  links:
+    easier:
+    - JAVA-CONC-L2-02
+    harder:
+    - JAVA-CONC-L3-05
+    - JAVA-CONC-L3-06
+  evaluation_criteria:
+  - Combines `volatile` / state check with `workerThread.interrupt()` and proper `InterruptedException` handling
+  hints:
     en:
-      question: "A background consumer runs `while (!stopped) { pollBatch(); }` where `boolean stopped = false;` is a plain field. On shutdown, main thread sets `stopped = true`, yet in production the worker never exits. Why did it work in local debug mode?"
-      scenario: "Graceful shutdown timeout forcing SIGKILL on deployments."
+    - 'Nudge: Ask why the JVM JIT compiler is legally allowed to hoist `while (!stopped)` into `if (!stopped) while (true)` when `stopped` is not `volatile`.'
+    - 'Probe: Ask why it worked locally in debug mode (interpreter/unoptimized C2) vs production.'
     ar:
-      question: "يعمل Thread خلفي في حلقة `while (!stopped) { pollBatch(); }` حيث `boolean stopped` حقل عادي. عند الإيقاف يضبط Thread آخر `stopped = true` لكن العامل لا يتوقف أبداً في الإنتاج رغم أنه توقف في وضع Debug محلياً. لماذا؟"
-      scenario: "فشل الإيقاف الآمن للخدمة عند النشر."
-    knowledge_points:
-      - {id: kp-jmm-hoisting, text: "Without happens-before (volatile/AtomicBoolean), C2 JIT hoists the non-volatile read out of the loop"}
-      - {id: kp-interruption, text: "Cooperative cancellation also requires Thread.interrupt() if pollBatch() blocks"}
-    strong_indicators:
-      - "Explains JMM happens-before, JIT read hoisting in optimized server builds, AND cooperative `interrupt()` if `pollBatch()` blocks on I/O"
-    weak_indicators:
-      - "Starts talking about Young Generation, Old Generation, and Garbage Collection when asked about the Java Memory Model"
-    misconceptions:
-      - "Confuses the Java Memory Model (JMM) with JVM Heap/Stack regions"
-    twist_probe:
-      en: "You mark `stopped` as `volatile`, yet shutdown still hangs for 60 seconds when `pollBatch()` is blocked inside `blockingQueue.take()`. Why wasn't `volatile` enough?"
-      ar: "جعلت `stopped` من نوع `volatile`، ومع ذلك يظل الإيقاف معلقاً 60 ثانية عندما يكون العامل منتظراً داخل `blockingQueue.take()`. لماذا لم يكفِ `volatile`؟"
-    links:
-      easier: [JAVA-CONC-L2-02]
-      harder: [JAVA-CONC-L3-05, JAVA-CONC-L3-06]
-    evaluation_criteria:
-      - "Combines `volatile` / state check with `workerThread.interrupt()` and proper `InterruptedException` handling"
-
-  - id: JAVA-CONC-L3-05
-    topic: java-core
-    subtopic: concurrency
-    level: 3
-    type: trade-off
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: nigeria.md
+    - 'تلميح: اسأله لماذا يُسمح لـ JIT Compiler برفع قراءة `stopped` خارج الحلقة إذا لم تكن `volatile`؟'
+    - 'تعمّق: اسأله لماذا توقف الكود محلياً في وضع Debug بينما علق في الإنتاج.'
+- id: JAVA-CONC-L3-05
+  topic: java-core
+  subtopic: concurrency
+  level: 3
+  type: trade-off
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: nigeria.md
+  en:
+    question: You need an in-memory token metadata cache read 50,000 times/sec and updated 200 times/sec across 32 threads. Compare `Collections.synchronizedMap`, `ConcurrentHashMap`, and an atomic copy-on-write immutable `Map` reference.
+    scenario: Choosing concurrency control for an authentication hot-path cache.
+  ar:
+    question: تحتاج ذاكرة مؤقتة لبيانات التوثيق تُقرأ 50,000 مرة/ثانية وتُحدّث 200 مرة/ثانية عبر 32 Thread. قارن بين `Collections.synchronizedMap` و`ConcurrentHashMap` ومرجع `AtomicReference<Map>` غير قابل للتعديل يُستبدل عند التحديث.
+    scenario: اختيار بنية متزامنة في المسار الساخن للتوثيق.
+  knowledge_points:
+  - id: kp-chm-internals
+    text: ConcurrentHashMap uses lock-free volatile reads + per-bin synchronized/CAS writes
+  - id: kp-compound-ops
+    text: Atomic compound operations via compute/merge vs global monitor contention
+  strong_indicators:
+  - Chooses `ConcurrentHashMap` (or Caffeine for bounded eviction), contrasting lock-free reads against global mutex in `synchronizedMap` and allocation churn of 200/sec full map copies
+  weak_indicators:
+  - Suggests `Hashtable` or claims copy-on-write is fast at 200 updates/sec on a large map
+  twist_probe:
+    en: Inside `concurrentMap.computeIfAbsent(key, k -> fetchFromSlowHttp(k))`, 100 threads request keys that happen to hash to the same bin while `fetchFromSlowHttp` takes 2 seconds. What happens?
+    ar: داخل `concurrentMap.computeIfAbsent(key, k -> fetchFromSlowHttp(k))`، طلب 100 Thread مفاتيح تقع في نفس الـ bucket بينما يستغرق `fetchFromSlowHttp` ثانيتين. ماذا يحدث؟
+  links:
+    easier:
+    - JAVA-CONC-L3-04
+    harder:
+    - JAVA-CONC-L4-07
+  evaluation_criteria:
+  - Knows `computeIfAbsent` holds the bin lock during mapping execution, blocking colliding readers/writers (use `AsyncLoadingCache` / `CompletableFuture` memoization)
+  hints:
     en:
-      question: "You need an in-memory token metadata cache read 50,000 times/sec and updated 200 times/sec across 32 threads. Compare `Collections.synchronizedMap`, `ConcurrentHashMap`, and an atomic copy-on-write immutable `Map` reference."
-      scenario: "Choosing concurrency control for an authentication hot-path cache."
+    - 'Nudge: Compare the read path cost (lock-free volatile read in `ConcurrentHashMap` vs single mutex in `synchronizedMap`) and write churn (200 full map copies/sec).'
+    - 'Probe: Ask if a thread-safe map automatically makes `if (!map.containsKey(k)) map.put(k, v)` atomic.'
     ar:
-      question: "تحتاج ذاكرة مؤقتة لبيانات التوثيق تُقرأ 50,000 مرة/ثانية وتُحدّث 200 مرة/ثانية عبر 32 Thread. قارن بين `Collections.synchronizedMap` و`ConcurrentHashMap` ومرجع `AtomicReference<Map>` غير قابل للتعديل يُستبدل عند التحديث."
-      scenario: "اختيار بنية متزامنة في المسار الساخن للتوثيق."
-    knowledge_points:
-      - {id: kp-chm-internals, text: "ConcurrentHashMap uses lock-free volatile reads + per-bin synchronized/CAS writes"}
-      - {id: kp-compound-ops, text: "Atomic compound operations via compute/merge vs global monitor contention"}
-    strong_indicators:
-      - "Chooses `ConcurrentHashMap` (or Caffeine for bounded eviction), contrasting lock-free reads against global mutex in `synchronizedMap` and allocation churn of 200/sec full map copies"
-    weak_indicators:
-      - "Suggests `Hashtable` or claims copy-on-write is fast at 200 updates/sec on a large map"
-    twist_probe:
-      en: "Inside `concurrentMap.computeIfAbsent(key, k -> fetchFromSlowHttp(k))`, 100 threads request keys that happen to hash to the same bin while `fetchFromSlowHttp` takes 2 seconds. What happens?"
-      ar: "داخل `concurrentMap.computeIfAbsent(key, k -> fetchFromSlowHttp(k))`، طلب 100 Thread مفاتيح تقع في نفس الـ bucket بينما يستغرق `fetchFromSlowHttp` ثانيتين. ماذا يحدث؟"
-    links:
-      easier: [JAVA-CONC-L3-04]
-      harder: [JAVA-CONC-L4-07]
-    evaluation_criteria:
-      - "Knows `computeIfAbsent` holds the bin lock during mapping execution, blocking colliding readers/writers (use `AsyncLoadingCache` / `CompletableFuture` memoization)"
-
-  - id: JAVA-CONC-L3-06
-    topic: java-core
-    subtopic: concurrency
-    level: 3
-    type: scenario
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: Question Bank v1
+    - 'تلميح: اطلب منه مقارنة مسار القراءة (بدون أقفال في `ConcurrentHashMap` مقابل قفل واحد عام في `synchronizedMap`) وتكلفة نسخ الخريطة 200 مرة بالثانية.'
+    - 'تعمّق: اسأله هل الخريطة المتزامنة تجعل `if (!containsKey) put` عملية ذرية تلقائياً؟'
+- id: JAVA-CONC-L3-06
+  topic: java-core
+  subtopic: concurrency
+  level: 3
+  type: scenario
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: Question Bank v1
+  en:
+    question: A checkout summary endpoint calls Pricing (300ms), Inventory (300ms), and Loyalty Points (300ms) sequentially (900ms total). Loyalty Points is optional and may fail or take 3 seconds. Redesign this using `CompletableFuture` (or Structured Concurrency) so total latency stays ~320ms.
+    scenario: Fan-out service aggregation with partial degradation.
+  ar:
+    question: صفحة الدفع تستدعي خدمات التسعير (300ms) والمخزون (300ms) ونقاط الولاء (300ms) بالتتابع (المجموع 900ms). خدمة نقاط الولاء اختيارية وقد تتأخر 3 ثوانٍ أو تفشل. أعد تصميم الاستدعاء بـ `CompletableFuture` ليبقى الزمن الكلي ~320ms.
+    scenario: تجميع بيانات متوازٍ مع تحمل فشل الخدمات الاختيارية.
+  knowledge_points:
+  - id: kp-custom-executor
+    text: Pass dedicated I/O Executor to supplyAsync (never starve ForkJoinPool.commonPool)
+  - id: kp-timeout-fallback
+    text: Use completeOnTimeout(default, 250, MS) + exceptionally() on optional Loyalty future
+  - id: kp-mdc-context
+    text: Propagate traceId / MDC / SecurityContext across async threads
+  strong_indicators:
+  - Uses custom bounded executor, `completeOnTimeout` + `exceptionally` on Loyalty, `orTimeout` on required calls, and mentions MDC/trace context propagation
+  weak_indicators:
+  - Calls `.get()` immediately after each `supplyAsync` (making it sequential again) or omits timeouts
+  twist_probe:
+    en: Inventory fails after 20 ms with a 500 error while Pricing is still running. Does `CompletableFuture.allOf(pricing, inventory)` cancel the in-flight Pricing HTTP request automatically?
+    ar: فشلت خدمة المخزون بعد 20ms بخطأ 500 بينما التسعير لا يزال يعمل. هل يلغي `CompletableFuture.allOf` طلب HTTP الخاص بالتسعير تلقائياً؟
+  links:
+    easier:
+    - JAVA-FP-L3-04
+    harder:
+    - JAVA-CONC-L4-07
+  evaluation_criteria:
+  - Explains that `CompletableFuture.cancel` / `allOf` does NOT interrupt underlying sockets unless wired (contrasting with Java 21 `StructuredTaskScope.ShutdownOnFailure`)
+  hints:
     en:
-      question: "A checkout summary endpoint calls Pricing (300ms), Inventory (300ms), and Loyalty Points (300ms) sequentially (900ms total). Loyalty Points is optional and may fail or take 3 seconds. Redesign this using `CompletableFuture` (or Structured Concurrency) so total latency stays ~320ms."
-      scenario: "Fan-out service aggregation with partial degradation."
+    - 'Nudge: Ask how to start all three remote calls concurrently without blocking on the first `.get()`, and how to isolate the optional Loyalty call.'
+    - 'Probe: Ask which thread pool runs `supplyAsync()` if you omit the second `Executor` argument.'
     ar:
-      question: "صفحة الدفع تستدعي خدمات التسعير (300ms) والمخزون (300ms) ونقاط الولاء (300ms) بالتتابع (المجموع 900ms). خدمة نقاط الولاء اختيارية وقد تتأخر 3 ثوانٍ أو تفشل. أعد تصميم الاستدعاء بـ `CompletableFuture` ليبقى الزمن الكلي ~320ms."
-      scenario: "تجميع بيانات متوازٍ مع تحمل فشل الخدمات الاختيارية."
-    knowledge_points:
-      - {id: kp-custom-executor, text: "Pass dedicated I/O Executor to supplyAsync (never starve ForkJoinPool.commonPool)"}
-      - {id: kp-timeout-fallback, text: "Use completeOnTimeout(default, 250, MS) + exceptionally() on optional Loyalty future"}
-      - {id: kp-mdc-context, text: "Propagate traceId / MDC / SecurityContext across async threads"}
-    strong_indicators:
-      - "Uses custom bounded executor, `completeOnTimeout` + `exceptionally` on Loyalty, `orTimeout` on required calls, and mentions MDC/trace context propagation"
-    weak_indicators:
-      - "Calls `.get()` immediately after each `supplyAsync` (making it sequential again) or omits timeouts"
-    twist_probe:
-      en: "Inventory fails after 20 ms with a 500 error while Pricing is still running. Does `CompletableFuture.allOf(pricing, inventory)` cancel the in-flight Pricing HTTP request automatically?"
-      ar: "فشلت خدمة المخزون بعد 20ms بخطأ 500 بينما التسعير لا يزال يعمل. هل يلغي `CompletableFuture.allOf` طلب HTTP الخاص بالتسعير تلقائياً؟"
-    links:
-      easier: [JAVA-FP-L3-04]
-      harder: [JAVA-CONC-L4-07]
-    evaluation_criteria:
-      - "Explains that `CompletableFuture.cancel` / `allOf` does NOT interrupt underlying sockets unless wired (contrasting with Java 21 `StructuredTaskScope.ShutdownOnFailure`)"
-
-  - id: JAVA-CONC-L4-07
-    topic: java-core
-    subtopic: concurrency
-    level: 4
-    type: troubleshooting
-    roles: [senior, lead, architect]
-    status: draft
-    source: Question Bank v1
+    - 'تلميح: اسأله كيف يطلق الاستدعاءات الثلاثة معاً دون الانتظار بـ `.get()` بعد الأول، وكيف يعزل فشل خدمة نقاط الولاء الاختيارية.'
+    - 'تعمّق: اسأله أي Thread Pool ينفذ `supplyAsync()` إذا لم نمرر له `Executor` مخصصاً؟'
+- id: JAVA-CONC-L4-07
+  topic: java-core
+  subtopic: concurrency
+  level: 4
+  type: troubleshooting
+  roles:
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: Question Bank v1
+  en:
+    question: Under Black Friday traffic, API throughput plateaus at 35% CPU while response times climb above 5 seconds. Thread dumps show 180 of 200 Tomcat threads `BLOCKED (on object monitor)` inside ` AuditBuffer.record()`. How do you diagnose and eliminate the bottleneck?
+    scenario: Severe lock contention collapsing throughput while CPU sits idle.
+  ar:
+    question: تحت ضغط الزيارات، توقف معدل المعالجة عند 35% فقط من الـ CPU بينما تجاوز زمن الاستجابة 5 ثوانٍ. أظهر الـ thread dump أن 180 من أصل 200 خيط Tomcat في حالة `BLOCKED` داخل `AuditBuffer.record()`. كيف تشخص وتزيل عنق الزجاجة؟
+    scenario: تزاحم أقفال يخنق الأداء رغم انخفاض استهلاك المعالج.
+  knowledge_points:
+  - id: kp-io-under-lock
+    text: Never perform network/disk I/O or logging flushes while holding a mutex
+  - id: kp-lock-striping-queue
+    text: Replace coarse synchronized block with lock-free MPSC queue / LongAdder / async batching
+  strong_indicators:
+  - Profiles lock contention with JFR (`JavaMonitorEnter`), removes I/O from critical section, and decouples auditing via bounded non-blocking queue + batch writer
+  weak_indicators:
+  - Blindly replaces `synchronized` with `ReentrantLock` expecting throughput to magically jump while still doing I/O inside the lock
+  twist_probe:
+    en: 'You decouple `AuditBuffer` with an async queue, and now compliance asks: ''What happens if the queue fills up or the pod crashes with 5,000 events in RAM?'''
+    ar: 'فصلت التدقيق بطابور غير متزامن، فسأل فريق الامتثال: ''ماذا يحدث إذا امتلأ الطابور أو انهارت الحاوية وفي الذاكرة 5,000 حدث؟'''
+  links:
+    easier:
+    - JAVA-CONC-L3-05
+    harder:
+    - JAVA-CONC-L5-08
+  evaluation_criteria:
+  - Discusses explicit backpressure policy (block/reject vs drop) vs durable local WAL / DB transactional outbox for compliance-critical audits
+  hints:
     en:
-      question: "Under Black Friday traffic, API throughput plateaus at 35% CPU while response times climb above 5 seconds. Thread dumps show 180 of 200 Tomcat threads `BLOCKED (on object monitor)` inside ` AuditBuffer.record()`. How do you diagnose and eliminate the bottleneck?"
-      scenario: "Severe lock contention collapsing throughput while CPU sits idle."
+    - 'Nudge: Point out the signature clue: 35% CPU + 180 threads `BLOCKED` on the same monitor = lock contention, not CPU exhaustion.'
+    - 'Probe: Ask what is happening inside `AuditBuffer.record()` (blocking I/O or flush under lock) and how to move I/O off the request thread.'
     ar:
-      question: "تحت ضغط الزيارات، توقف معدل المعالجة عند 35% فقط من الـ CPU بينما تجاوز زمن الاستجابة 5 ثوانٍ. أظهر الـ thread dump أن 180 من أصل 200 خيط Tomcat في حالة `BLOCKED` داخل `AuditBuffer.record()`. كيف تشخص وتزيل عنق الزجاجة؟"
-      scenario: "تزاحم أقفال يخنق الأداء رغم انخفاض استهلاك المعالج."
-    knowledge_points:
-      - {id: kp-io-under-lock, text: "Never perform network/disk I/O or logging flushes while holding a mutex"}
-      - {id: kp-lock-striping-queue, text: "Replace coarse synchronized block with lock-free MPSC queue / LongAdder / async batching"}
-    strong_indicators:
-      - "Profiles lock contention with JFR (`JavaMonitorEnter`), removes I/O from critical section, and decouples auditing via bounded non-blocking queue + batch writer"
-    weak_indicators:
-      - "Blindly replaces `synchronized` with `ReentrantLock` expecting throughput to magically jump while still doing I/O inside the lock"
-    twist_probe:
-      en: "You decouple `AuditBuffer` with an async queue, and now compliance asks: 'What happens if the queue fills up or the pod crashes with 5,000 events in RAM?'"
-      ar: "فصلت التدقيق بطابور غير متزامن، فسأل فريق الامتثال: 'ماذا يحدث إذا امتلأ الطابور أو انهارت الحاوية وفي الذاكرة 5,000 حدث؟'"
-    links:
-      easier: [JAVA-CONC-L3-05]
-      harder: [JAVA-CONC-L5-08]
-    evaluation_criteria:
-      - "Discusses explicit backpressure policy (block/reject vs drop) vs durable local WAL / DB transactional outbox for compliance-critical audits"
-
-  - id: JAVA-CONC-L5-08
-    topic: java-core
-    subtopic: concurrency
-    level: 5
-    type: trade-off
-    roles: [lead, architect]
-    status: draft
-    source: Question Bank v1
+    - 'تلميح: وجّهه للإشارة الحاسمة: 35% CPU مع 180 خيطاً في حالة `BLOCKED` على نفس القفل تعني تزاحم أقفال لا نقص معالج.'
+    - 'تعمّق: اسأله كيف يخرج عمليات I/O خارج المنطقة المحمية بالقفل (طابور غير حاجز + كتابة مجمعة).'
+- id: JAVA-CONC-L5-08
+  topic: java-core
+  subtopic: concurrency
+  level: 5
+  type: trade-off
+  roles:
+  - lead
+  - architect
+  status: draft
+  source: Question Bank v1
+  en:
+    question: As Tech Lead setting concurrency standards for a Java 21 platform, define clear engineering guidelines for choosing between Virtual Threads, Reactive (WebFlux), `CompletableFuture` on platform pools, `ReentrantLock`, and lock-free atomics.
+    scenario: Architectural decision record (ADR) for a 15-service financial platform upgrading to Java 21.
+  ar:
+    question: بصفتك Tech Lead تضع المعايير المعمارية لمنصة Java 21، حدد قواعد الاختيار الهندسية بين Virtual Threads و WebFlux التفاعلي و `CompletableFuture` و `ReentrantLock` والعمليات الذرية `Atomics`.
+    scenario: صياغة قرار معماري ADR لمنصة مالية تنتقل إلى Java 21.
+  knowledge_points:
+  - id: kp-vt-vs-reactive
+    text: Virtual threads simplify high-concurrency blocking I/O without reactive viral complexity, but do not speed up CPU-bound work and still require Semaphore rate-limiting
+  - id: kp-multi-var-invariant
+    text: Atomics/LongAdder suit single independent counters; multi-variable invariants require locks or immutable value snapshots
+  strong_indicators:
+  - Warns against pooling Virtual Threads, uses `Semaphore` instead of thread-pool size to cap downstream DB pressure, and prioritizes correctness & debuggable stack traces over premature reactive rewrites
+  weak_indicators:
+  - Claims Virtual Threads eliminate race conditions, deadlocks, or downstream DB connection limits
+  twist_probe:
+    en: A team switches Tomcat to Virtual Threads (`spring.threads.virtual.enabled=true`) with unlimited concurrency, while HikariCP still has `maximumPoolSize = 20`. Traffic spikes to 5,000 concurrent requests. Walk through what happens.
+    ar: فعّل فريق Virtual Threads في Tomcat، بينما ظل `HikariCP` مضبوطاً على 20 اتصالاً فقط، وقفز الحمل إلى 5,000 طلب متزامن. ماذا سيحدث خطوة بخطوة؟
+  links:
+    easier:
+    - JAVA-CONC-L4-07
+    harder: []
+  evaluation_criteria:
+  - Explains 4,980 virtual threads parking cleanly on HikariCP semaphore until `connectionTimeout` trips, highlighting why DB connection hold-time and rate limiting remain the real bottleneck
+  hints:
     en:
-      question: "As Tech Lead setting concurrency standards for a Java 21 platform, define clear engineering guidelines for choosing between Virtual Threads, Reactive (WebFlux), `CompletableFuture` on platform pools, `ReentrantLock`, and lock-free atomics."
-      scenario: "Architectural decision record (ADR) for a 15-service financial platform upgrading to Java 21."
+    - 'Nudge: Ask them to contrast Virtual Threads (blocking I/O simplicity) with WebFlux (backpressure/streaming) and CPU-bound pools.'
+    - 'Probe: Ask how you prevent 10,000 Virtual Threads from overwhelming a downstream API or 20-connection DB pool (`Semaphore`).'
     ar:
-      question: "بصفتك Tech Lead تضع المعايير المعمارية لمنصة Java 21، حدد قواعد الاختيار الهندسية بين Virtual Threads و WebFlux التفاعلي و `CompletableFuture` و `ReentrantLock` والعمليات الذرية `Atomics`."
-      scenario: "صياغة قرار معماري ADR لمنصة مالية تنتقل إلى Java 21."
-    knowledge_points:
-      - {id: kp-vt-vs-reactive, text: "Virtual threads simplify high-concurrency blocking I/O without reactive viral complexity, but do not speed up CPU-bound work and still require Semaphore rate-limiting"}
-      - {id: kp-multi-var-invariant, text: "Atomics/LongAdder suit single independent counters; multi-variable invariants require locks or immutable value snapshots"}
-    strong_indicators:
-      - "Warns against pooling Virtual Threads, uses `Semaphore` instead of thread-pool size to cap downstream DB pressure, and prioritizes correctness & debuggable stack traces over premature reactive rewrites"
-    weak_indicators:
-      - "Claims Virtual Threads eliminate race conditions, deadlocks, or downstream DB connection limits"
-    twist_probe:
-      en: "A team switches Tomcat to Virtual Threads (`spring.threads.virtual.enabled=true`) with unlimited concurrency, while HikariCP still has `maximumPoolSize = 20`. Traffic spikes to 5,000 concurrent requests. Walk through what happens."
-      ar: "فعّل فريق Virtual Threads في Tomcat، بينما ظل `HikariCP` مضبوطاً على 20 اتصالاً فقط، وقفز الحمل إلى 5,000 طلب متزامن. ماذا سيحدث خطوة بخطوة؟"
-    links:
-      easier: [JAVA-CONC-L4-07]
-      harder: []
-    evaluation_criteria:
-      - "Explains 4,980 virtual threads parking cleanly on HikariCP semaphore until `connectionTimeout` trips, highlighting why DB connection hold-time and rate limiting remain the real bottleneck"
+    - 'تلميح: اطلب منه المقارنة بين Virtual Threads (بساطة I/O) و WebFlux (التحكم بالتدفق) والعمل المعتمد على CPU.'
+    - 'تعمّق: اسأله كيف تمنع 10,000 خيط افتراضي من إغراق قاعدة بيانات لديها 20 اتصالاً فقط (`Semaphore`).'

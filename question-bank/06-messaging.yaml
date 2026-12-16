@@ -1,91 +1,132 @@
 topic: messaging
 questions:
-  - id: MSG-KAF-L2-01
-    topic: messaging
-    subtopic: kafka
-    level: 2
-    type: scenario
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: new
+- id: MSG-KAF-L2-01
+  topic: messaging
+  subtopic: kafka
+  level: 2
+  type: scenario
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: new
+  en:
+    question: Topic `wallet-events` has 6 partitions. Your consumer group runs 6 pods, and lag is climbing. Ops scales the Deployment to 12 pods, yet 6 of the new pods sit completely idle! Why, and how do you preserve strict event ordering per `walletId` when scaling?
+    scenario: Idle Kafka consumers after horizontal pod scaling.
+  ar:
+    question: يحتوي الـ Topic `wallet-events` على 6 أقسام (Partitions). تعمل الخدمة بـ 6 Pods وبدأ التأخير (Lag) بالارتفاع، فرفع فريق التشغيل العدد إلى 12 Pod، لكن 6 منها بقيت خاملة تماماً! لماذا، وكيف تضمن ترتيب الأحداث لكل `walletId`؟
+    scenario: بقاء نصف مستهلكي Kafka خاملين بعد زيادة عدد الـ Pods.
+  knowledge_points:
+  - id: kp-partition-parallelism
+    text: Within one consumer group, at most one consumer reads a partition; consumers > partitions remain idle
+  - id: kp-key-ordering
+    text: Kafka guarantees ordering ONLY within a single partition; partition by message key = walletId
+  strong_indicators:
+  - Explains partition-to-consumer 1:1 upper bound per group and uses `walletId` as partition key for per-wallet ordering
+  weak_indicators:
+  - Thinks Kafka orders messages globally across all partitions or that adding pods always increases parallelism without repartitioning
+  twist_probe:
+    en: You increase `wallet-events` from 6 partitions to 12 partitions live in production while using default hash partitioning on `walletId`. What temporary ordering hazard occurs for active wallets?
+    ar: قمت بزيادة عدد الـ Partitions من 6 إلى 12 أثناء عمل النظام في الإنتاج مع التجزئة بـ `walletId`. ما الخطر المؤقت الذي يحدث على ترتيب رسائل المحافظ النشطة؟
+  links:
+    easier: []
+    harder:
+    - MSG-KAF-L3-02
+    - MSG-KAF-L4-03
+  evaluation_criteria:
+  - '`hash(walletId) % 12` remaps keys to new partitions while older unread events still sit in old partitions, allowing out-of-order consumption until old lag drains'
+  hints:
     en:
-      question: "Topic `wallet-events` has 6 partitions. Your consumer group runs 6 pods, and lag is climbing. Ops scales the Deployment to 12 pods, yet 6 of the new pods sit completely idle! Why, and how do you preserve strict event ordering per `walletId` when scaling?"
-      scenario: "Idle Kafka consumers after horizontal pod scaling."
+    - 'Nudge: Ask what the fundamental unit of consumer parallelism is inside a single Kafka Consumer Group.'
+    - 'Probe: Ask what message key guarantees all events for Wallet #42 land in the same partition in order.'
     ar:
-      question: "يحتوي الـ Topic `wallet-events` على 6 أقسام (Partitions). تعمل الخدمة بـ 6 Pods وبدأ التأخير (Lag) بالارتفاع، فرفع فريق التشغيل العدد إلى 12 Pod، لكن 6 منها بقيت خاملة تماماً! لماذا، وكيف تضمن ترتيب الأحداث لكل `walletId`؟"
-      scenario: "بقاء نصف مستهلكي Kafka خاملين بعد زيادة عدد الـ Pods."
-    knowledge_points:
-      - {id: kp-partition-parallelism, text: "Within one consumer group, at most one consumer reads a partition; consumers > partitions remain idle"}
-      - {id: kp-key-ordering, text: "Kafka guarantees ordering ONLY within a single partition; partition by message key = walletId"}
-    strong_indicators:
-      - "Explains partition-to-consumer 1:1 upper bound per group and uses `walletId` as partition key for per-wallet ordering"
-    weak_indicators:
-      - "Thinks Kafka orders messages globally across all partitions or that adding pods always increases parallelism without repartitioning"
-    twist_probe:
-      en: "You increase `wallet-events` from 6 partitions to 12 partitions live in production while using default hash partitioning on `walletId`. What temporary ordering hazard occurs for active wallets?"
-      ar: "قمت بزيادة عدد الـ Partitions من 6 إلى 12 أثناء عمل النظام في الإنتاج مع التجزئة بـ `walletId`. ما الخطر المؤقت الذي يحدث على ترتيب رسائل المحافظ النشطة؟"
-    links:
-      easier: []
-      harder: [MSG-KAF-L3-02, MSG-KAF-L4-03]
-    evaluation_criteria:
-      - "`hash(walletId) % 12` remaps keys to new partitions while older unread events still sit in old partitions, allowing out-of-order consumption until old lag drains"
-
-  - id: MSG-KAF-L3-02
-    topic: messaging
-    subtopic: kafka
-    level: 3
-    type: troubleshooting
-    roles: [backend, senior, lead, architect]
-    status: draft
-    source: new
+    - 'تلميح: اسأله ما وحدة التوازي الأساسية داخل Consumer Group واحدة في Kafka (عدد الـ Partitions).'
+    - 'تعمّق: اسأله ما مفتاح الرسالة (Message Key) الذي يضمن وصول كل أحداث المحفظة #42 بنفس الترتيب.'
+- id: MSG-KAF-L3-02
+  topic: messaging
+  subtopic: kafka
+  level: 3
+  type: troubleshooting
+  roles:
+  - backend
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: new
+  en:
+    question: 'A Spring Kafka consumer calls a slow third-party KYC API (taking up to 40s per batch). Every few minutes logs flood with `CommitFailedException: Offset commit cannot be completed since the group has already rebalanced`, and batches are reprocessed repeatedly. Diagnose the exact settings at fault and fix the architecture.'
+    scenario: Rebalance storm and duplicate processing in Kafka consumer group.
+  ar:
+    question: مستهلك Spring Kafka يستدعي خدمة KYC خارجية بطيئة (تصل إلى 40 ثانية للدفعة). كل بضع دقائق يمتلئ السجل بخطأ `CommitFailedException` بسبب Rebalance وتُعاد معالجة نفس الرسائل مراراً. شخّص الإعدادات المسؤولة والحل المعماري.
+    scenario: دوامة Rebalance مستمرة وتكرار معالجة الرسائل.
+  knowledge_points:
+  - id: kp-max-poll-interval
+    text: Processing exceeded max.poll.interval.ms (not session.timeout.ms heartbeat thread!), evicting consumer from group
+  - id: kp-poison-dlq
+    text: Lower max.poll.records, tune max.poll.interval.ms, use CooperativeStickyAssignor, and route poison/transient failures to Retry/DLT topics
+  strong_indicators:
+  - Distinguishes background heartbeat thread (`session.timeout.ms`) from poll-loop budget (`max.poll.interval.ms` + `max.poll.records`) and enforces idempotent handling
+  weak_indicators:
+  - Turns on `enable.auto.commit=true` to hide the exception (causing silent message loss on crashes!)
+  twist_probe:
+    en: 'One malformed message (`orderId: null`) throws `JsonProcessingException` on every retry, blocking the entire partition behind it. How do you configure non-blocking retries and a Dead Letter Topic (DLT) without losing healthy messages?'
+    ar: رسالة واحدة تالفة ترمي استثناء دائماً فتوقف كل الرسائل التي خلفها في نفس الـ Partition. كيف تصمم إعادة المحاولة و Dead Letter Topic دون إيقاف الرسائل السليمة؟
+  links:
+    easier:
+    - MSG-KAF-L2-01
+    harder:
+    - MSG-KAF-L4-03
+  evaluation_criteria:
+  - Classifies non-retryable exceptions (`DeserializationException`) straight to DLT (`DeadLetterPublishingRecoverer`) with headers/alerting, and cautions about ordering trade-offs when hopping across retry topics
+  hints:
     en:
-      question: "A Spring Kafka consumer calls a slow third-party KYC API (taking up to 40s per batch). Every few minutes logs flood with `CommitFailedException: Offset commit cannot be completed since the group has already rebalanced`, and batches are reprocessed repeatedly. Diagnose the exact settings at fault and fix the architecture."
-      scenario: "Rebalance storm and duplicate processing in Kafka consumer group."
+    - 'Nudge: Ask which Kafka consumer property governs how long the poll loop can spend processing a batch before the broker kicks the consumer out (`max.poll.interval.ms`).'
+    - 'Probe: Ask how lowering `max.poll.records` prevents a single slow batch from triggering a rebalance.'
     ar:
-      question: "مستهلك Spring Kafka يستدعي خدمة KYC خارجية بطيئة (تصل إلى 40 ثانية للدفعة). كل بضع دقائق يمتلئ السجل بخطأ `CommitFailedException` بسبب Rebalance وتُعاد معالجة نفس الرسائل مراراً. شخّص الإعدادات المسؤولة والحل المعماري."
-      scenario: "دوامة Rebalance مستمرة وتكرار معالجة الرسائل."
-    knowledge_points:
-      - {id: kp-max-poll-interval, text: "Processing exceeded max.poll.interval.ms (not session.timeout.ms heartbeat thread!), evicting consumer from group"}
-      - {id: kp-poison-dlq, text: "Lower max.poll.records, tune max.poll.interval.ms, use CooperativeStickyAssignor, and route poison/transient failures to Retry/DLT topics"}
-    strong_indicators:
-      - "Distinguishes background heartbeat thread (`session.timeout.ms`) from poll-loop budget (`max.poll.interval.ms` + `max.poll.records`) and enforces idempotent handling"
-    weak_indicators:
-      - "Turns on `enable.auto.commit=true` to hide the exception (causing silent message loss on crashes!)"
-    twist_probe:
-      en: "One malformed message (`orderId: null`) throws `JsonProcessingException` on every retry, blocking the entire partition behind it. How do you configure non-blocking retries and a Dead Letter Topic (DLT) without losing healthy messages?"
-      ar: "رسالة واحدة تالفة ترمي استثناء دائماً فتوقف كل الرسائل التي خلفها في نفس الـ Partition. كيف تصمم إعادة المحاولة و Dead Letter Topic دون إيقاف الرسائل السليمة؟"
-    links:
-      easier: [MSG-KAF-L2-01]
-      harder: [MSG-KAF-L4-03]
-    evaluation_criteria:
-      - "Classifies non-retryable exceptions (`DeserializationException`) straight to DLT (`DeadLetterPublishingRecoverer`) with headers/alerting, and cautions about ordering trade-offs when hopping across retry topics"
-
-  - id: MSG-KAF-L4-03
-    topic: messaging
-    subtopic: rabbitmq-brokers
-    level: 4
-    type: trade-off
-    roles: [senior, lead, architect]
-    status: draft
-    source: new
+    - 'تلميح: اسأله أي إعداد في Kafka يحدد المدة القصوى لمعالجة الدفعة قبل طرد المستهلك وإعادة التوزيع (`max.poll.interval.ms`).'
+    - 'تعمّق: اسأله كيف يساعد تقليل `max.poll.records` في منع حدوث Rebalance متكرر.'
+- id: MSG-KAF-L4-03
+  topic: messaging
+  subtopic: rabbitmq-brokers
+  level: 4
+  type: trade-off
+  roles:
+  - senior
+  - lead
+  - architect
+  status: draft
+  source: new
+  en:
+    question: 'You are architecting three workloads: (A) high-volume immutable payment audit stream replayed by Fraud, Analytics, and Billing; (B) priority background PDF generation tasks with per-message routing & variable worker speed; (C) simple AWS serverless webhook buffer. Choose between **Kafka**, **RabbitMQ**, and **AWS SQS** for each and justify.'
+    scenario: Multi-workload messaging broker architecture review.
+  ar:
+    question: 'تصمم ثلاثة أحمال: (أ) تيار أحداث مالية عالي الحجم يُقرأ ويعاد تشغيله من أنظمة الاحتيال والتحليلات والفوترة، (ب) مهام توليد ملفات PDF بأولويات وتوجيه معقد وسرعات متفاوتة للعمال، (ج) مخزن بسيط لطلبات Webhook على AWS. اختر بين **Kafka** و**RabbitMQ** و**AWS SQS** لكل حمل مع التبرير.'
+    scenario: مراجعة معمارية لاختيار وسيط الرسائل المناسب لكل حالة.
+  knowledge_points:
+  - id: kp-log-vs-queue
+    text: Kafka append-only retained log fits multi-consumer replay (A); RabbitMQ exchanges + prefetch=1 competing workers fit task routing (B); SQS managed zero-ops queue + DLQ fits (C)
+  - id: kp-ack-semantics
+    text: RabbitMQ per-message ACK/NACK/DLX & prefetch backpressure vs Kafka high-water-mark partition offset
+  strong_indicators:
+  - Matches Kafka to (A), RabbitMQ (`prefetch` tuned + DLX) to (B), and SQS (+ SNS if fan-out needed) to (C) based on retention, replay, per-message ACK, and ops cost
+  weak_indicators:
+  - Picks Kafka for everything ('because Kafka is faster') without realizing head-of-line partition blocking on slow variable PDF tasks
+  twist_probe:
+    en: In RabbitMQ (workload B), one worker sets `prefetch = unlimited` (or 500) while 4 other workers sit idle, and then that greedy worker crashes! What happened to throughput before the crash and to the 500 unacked messages after?
+    ar: في RabbitMQ، ضُبط `prefetch` على قيمة ضخمة (500) فاحتكر عامل واحد الرسائل بينما بقي 4 عمال خاملين، ثم انهار ذلك العامل! ماذا حدث للأداء قبل الانهيار وللرسائل الـ 500 غير المؤكدة بعده؟
+  links:
+    easier:
+    - MSG-KAF-L3-02
+    harder: []
+  evaluation_criteria:
+  - Explains worker starvation from high prefetch, redelivery burst (`redelivered=true`) of all 500 unacked messages upon TCP disconnect, and tuning `basicQos(prefetch)`
+  hints:
     en:
-      question: "You are architecting three workloads: (A) high-volume immutable payment audit stream replayed by Fraud, Analytics, and Billing; (B) priority background PDF generation tasks with per-message routing & variable worker speed; (C) simple AWS serverless webhook buffer. Choose between **Kafka**, **RabbitMQ**, and **AWS SQS** for each and justify."
-      scenario: "Multi-workload messaging broker architecture review."
+    - 'Nudge: Contrast Kafka''s retained append-only log (replay by multiple teams) with RabbitMQ''s per-message ACK + routing exchanges and SQS''s zero-ops managed queues.'
+    - 'Probe: Ask why Kafka is a poor fit for Workload B (slow variable-duration PDF tasks that would block a partition).'
     ar:
-      question: "تصمم ثلاثة أحمال: (أ) تيار أحداث مالية عالي الحجم يُقرأ ويعاد تشغيله من أنظمة الاحتيال والتحليلات والفوترة، (ب) مهام توليد ملفات PDF بأولويات وتوجيه معقد وسرعات متفاوتة للعمال، (ج) مخزن بسيط لطلبات Webhook على AWS. اختر بين **Kafka** و**RabbitMQ** و**AWS SQS** لكل حمل مع التبرير."
-      scenario: "مراجعة معمارية لاختيار وسيط الرسائل المناسب لكل حالة."
-    knowledge_points:
-      - {id: kp-log-vs-queue, text: "Kafka append-only retained log fits multi-consumer replay (A); RabbitMQ exchanges + prefetch=1 competing workers fit task routing (B); SQS managed zero-ops queue + DLQ fits (C)"}
-      - {id: kp-ack-semantics, text: "RabbitMQ per-message ACK/NACK/DLX & prefetch backpressure vs Kafka high-water-mark partition offset"}
-    strong_indicators:
-      - "Matches Kafka to (A), RabbitMQ (`prefetch` tuned + DLX) to (B), and SQS (+ SNS if fan-out needed) to (C) based on retention, replay, per-message ACK, and ops cost"
-    weak_indicators:
-      - "Picks Kafka for everything ('because Kafka is faster') without realizing head-of-line partition blocking on slow variable PDF tasks"
-    twist_probe:
-      en: "In RabbitMQ (workload B), one worker sets `prefetch = unlimited` (or 500) while 4 other workers sit idle, and then that greedy worker crashes! What happened to throughput before the crash and to the 500 unacked messages after?"
-      ar: "في RabbitMQ، ضُبط `prefetch` على قيمة ضخمة (500) فاحتكر عامل واحد الرسائل بينما بقي 4 عمال خاملين، ثم انهار ذلك العامل! ماذا حدث للأداء قبل الانهيار وللرسائل الـ 500 غير المؤكدة بعده؟"
-    links:
-      easier: [MSG-KAF-L3-02]
-      harder: []
-    evaluation_criteria:
-      - "Explains worker starvation from high prefetch, redelivery burst (`redelivered=true`) of all 500 unacked messages upon TCP disconnect, and tuning `basicQos(prefetch)`"
+    - 'تلميح: اطلب منه المقارنة بين سجل Kafka القابل لإعادة القراءة، وتوجيه RabbitMQ مع ACK لكل رسالة، وطوابير SQS المدارة.'
+    - 'تعمّق: اسأله لماذا لا يناسب Kafka مهام PDF متفاوتة المدة (تسبب توقف باقي رسائل الـ Partition).'

@@ -280,6 +280,26 @@ pub fn import_questions_into_db(
                     q.id
                 ],
             )?;
+        } else if let Some((ver_id, _)) = existing_ver {
+            // Backfill bilingual hints on existing DB records when YAML bank adds them
+            if !ver_id.is_empty() {
+                if !q.hints.en.is_empty() {
+                    tx.execute(
+                        "UPDATE question_text SET hints_json = ?1
+                         WHERE question_version_id = ?2 AND lang = 'en'
+                           AND (hints_json = '' OR hints_json = '[]')",
+                        params![serde_json::to_string(&q.hints.en)?, ver_id],
+                    )?;
+                }
+                if !q.hints.ar.is_empty() {
+                    tx.execute(
+                        "UPDATE question_text SET hints_json = ?1
+                         WHERE question_version_id = ?2 AND lang = 'ar'
+                           AND (hints_json = '' OR hints_json = '[]')",
+                        params![serde_json::to_string(&q.hints.ar)?, ver_id],
+                    )?;
+                }
+            }
         }
 
         // Sync tags idempotently

@@ -37,6 +37,18 @@ fn test_real_yaml_question_bank_passes_strict_validator() {
         "Question bank validation failed with errors: {:?}",
         report.errors
     );
+    for q in &questions {
+        assert!(
+            !q.hints.en.is_empty() && !q.hints.ar.is_empty(),
+            "Question {} is missing bilingual interviewer hints",
+            q.id
+        );
+        assert!(
+            !q.evaluation_criteria.is_empty(),
+            "Question {} is missing evaluation_criteria / twist answer key",
+            q.id
+        );
+    }
 }
 
 #[test]
