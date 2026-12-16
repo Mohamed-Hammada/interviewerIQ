@@ -1005,14 +1005,18 @@ window.openOptionalDimensionsModal = function () {
     <button class="btn btn-primary" id="saveOptDimsBtn">${ar ? "تطبيق" : "Apply Ratings"}</button>
     `
   );
-  document.getElementById("saveOptDimsBtn").addEventListener("click", () => {
+  document.getElementById("saveOptDimsBtn").addEventListener("click", async () => {
     const read = (id) => { const v = document.getElementById(id).value; return v ? Number(v) : null; };
     ed.practical_rating = read("mDimPractical");
     ed.problem_solving_rating = read("mDimProblem");
     ed.depth_rating = read("mDimDepth");
     ed.communication_rating = read("mDimComm");
     closeModal();
-    toast("Dimension ratings updated ✓");
+    if (ed.score || ed.is_skipped) {
+      await submitEvaluation(false);
+    } else {
+      toast(ar ? "تم تطبيق الأبعاد — اختر درجة واضغط حفظ لتثبيتها ✓" : "Ratings applied — pick a Score & Save to persist ✓");
+    }
   });
 };
 
