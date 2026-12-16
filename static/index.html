@@ -8,7 +8,7 @@
 </head>
 <body>
   <div class="app-shell" id="appShell">
-    <!-- Sidebar Navigation -->
+    <!-- Simplified 4-Item Journey Sidebar -->
     <aside class="sidebar" id="sidebar" aria-label="Main Navigation">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
@@ -16,46 +16,35 @@
         </div>
         <div class="brand-copy">
           <div class="brand-title">InterviewIQ</div>
-          <div class="brand-sub" data-i18n="brand_sub">Java Engineering Studio</div>
+          <div class="brand-sub" data-i18n="brand_sub">Prepare · Run · Decide</div>
         </div>
       </div>
 
       <nav class="nav-list" id="mainNav">
-        <button class="nav-item active" data-view="dashboard">
-          <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span>
-          <span data-i18n="nav_dashboard">Dashboard</span>
+        <button class="nav-item active" data-view="today">
+          <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></span>
+          <span data-i18n="nav_today">Today</span>
         </button>
-        <button class="nav-item" data-view="start">
-          <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg></span>
-          <span data-i18n="nav_start">Start New Interview</span>
-        </button>
-        <button class="nav-item" data-view="active">
+
+        <button class="nav-item hidden" id="navLiveCockpit" data-view="active">
           <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
-          <span data-i18n="nav_active">Active Interview</span>
-          <span class="nav-pill hidden" id="activeBadge">LIVE</span>
+          <span data-i18n="nav_active">Live Interview</span>
+          <span class="nav-pill" id="activeBadge">LIVE</span>
         </button>
 
-        <div class="nav-divider"></div>
-
-        <button class="nav-item" data-view="bank">
-          <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>
-          <span data-i18n="nav_bank">Question Bank</span>
-        </button>
-        <button class="nav-item" data-view="topics">
-          <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></span>
-          <span data-i18n="nav_topics">Topics &amp; Categories</span>
-        </button>
-        <button class="nav-item" data-view="candidates">
+        <button class="nav-item" data-view="interviews">
           <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
-          <span data-i18n="nav_candidates">Candidate History</span>
+          <span data-i18n="nav_interviews">Interviews</span>
         </button>
-        <button class="nav-item" data-view="reports">
-          <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
-          <span data-i18n="nav_reports">Interview Reports</span>
+
+        <button class="nav-item" data-view="library">
+          <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>
+          <span data-i18n="nav_library">Question Library</span>
         </button>
+
         <button class="nav-item" data-view="settings">
           <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
-          <span data-i18n="nav_settings">Settings &amp; Formulas</span>
+          <span data-i18n="nav_settings">Settings</span>
         </button>
       </nav>
 
@@ -72,21 +61,16 @@
       <header class="topbar">
         <div class="topbar-start">
           <button class="icon-btn mobile-menu-btn" id="mobileMenuBtn" aria-label="Toggle Menu">☰</button>
-          <h1 class="page-title" id="pageTitle">Dashboard</h1>
+          <h1 class="page-title" id="pageTitle">Today</h1>
         </div>
 
         <div class="topbar-end">
-          <!-- Question Display Language Mode -->
-          <div class="segmented" role="group" aria-label="Question Language Mode">
-            <button class="seg-btn active" data-qmode="both" title="Show English &amp; Arabic side by side">EN + ع</button>
-            <button class="seg-btn" data-qmode="en" title="English prompts">EN</button>
-            <button class="seg-btn" data-qmode="ar" title="النص العربي">عربي</button>
+          <!-- Single Unified Language Switcher (No duplicate switches!) -->
+          <div class="segmented" role="group" aria-label="Language Mode">
+            <button class="seg-btn" data-langmode="en" title="English UI &amp; Prompts (LTR)">EN</button>
+            <button class="seg-btn active" data-langmode="both" title="English UI + Split EN/AR Prompts">EN + ع</button>
+            <button class="seg-btn" data-langmode="ar" title="واجهة وأسئلة عربية (RTL)">عربي</button>
           </div>
-
-          <!-- Full UI Locale Switcher (LTR <-> RTL) -->
-          <button class="btn btn-ghost btn-sm" id="uiLangToggle" title="Switch UI Language (RTL / LTR)">
-            <span id="uiLangLabel">العربية (RTL)</span>
-          </button>
 
           <!-- Theme Switcher -->
           <button class="icon-btn" id="themeToggle" title="Toggle Dark / Light Theme" aria-label="Toggle Theme">☀</button>
@@ -99,21 +83,7 @@
     </div>
   </div>
 
-  <!-- Candidate Screen-Share Clean Overlay (Hides all interviewer hints, indicators, scores) -->
-  <div class="candidate-overlay hidden" id="candidateOverlay" role="dialog" aria-modal="true">
-    <div class="candidate-modal">
-      <div class="candidate-modal-bar">
-        <div class="cand-badge" data-i18n="candidate_view_banner">Candidate Screen-Share View (Interviewer Guidance Hidden)</div>
-        <div class="cand-actions" style="display:flex;gap:10px;">
-          <button class="btn btn-ghost btn-sm" id="candLangToggle">EN / عربي</button>
-          <button class="btn btn-primary btn-sm" id="closeCandidateView" onclick="closeCandidateScreenShare()" data-i18n="exit_candidate_view">Exit Candidate View (Esc)</button>
-        </div>
-      </div>
-      <div class="candidate-modal-body" id="candidateOverlayBody"></div>
-    </div>
-  </div>
-
-  <!-- Generic Modal Container (Question Authoring, Import, Ad-Hoc Question, Answer Key Preview) -->
+  <!-- Generic Modal Container -->
   <div class="modal-backdrop hidden" id="modalBackdrop" role="dialog" aria-modal="true">
     <div class="modal-card" id="modalCard">
       <div class="modal-header">

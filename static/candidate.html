@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>InterviewIQ — Candidate Screen</title>
+  <link rel="stylesheet" href="/css/styles.css" />
+  <style>
+    body {
+      padding: 28px 24px 48px;
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+    .cand-shell {
+      max-width: 980px;
+      width: 100%;
+      margin-inline: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .cand-topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-block-end: 16px;
+      border-block-end: 1px solid var(--border-subtle);
+    }
+    .cand-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      padding: 34px 36px;
+      font-size: 21px;
+      line-height: 1.78;
+      box-shadow: var(--shadow-card);
+    }
+    .cand-clue {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-inline-start: 4px solid var(--accent);
+      border-radius: var(--radius-md);
+      padding: 20px 24px;
+      font-size: 17.5px;
+      line-height: 1.7;
+    }
+  </style>
+</head>
+<body>
+  <div class="cand-shell">
+    <header class="cand-topbar">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <div class="brand-mark" style="width:32px;height:32px;border-radius:8px;font-size:13px;font-weight:800;">IQ</div>
+        <strong style="font-size:16px;">Technical Discussion Prompt</strong>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <div class="segmented" id="candLangSeg">
+          <button class="seg-btn active" data-mode="both">EN + ع</button>
+          <button class="seg-btn" data-mode="en">EN</button>
+          <button class="seg-btn" data-mode="ar">عربي</button>
+        </div>
+        <button class="icon-btn" id="candThemeBtn" title="Toggle Theme">☀</button>
+      </div>
+    </header>
+
+    <main id="candContent">
+      <div class="cand-card" style="text-align:center;color:var(--text-secondary);font-size:17px;">
+        Waiting for the interviewer to display the next question…
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const sessionId = params.get("session");
+    let langMode = params.get("lang") || localStorage.getItem("iq_q_mode") || "both";
+    let theme = localStorage.getItem("iq_theme") || "dark";
+    let activeIndex = params.has("idx") ? Number(params.get("idx")) : -1;
+
+    function esc(s) {
+      return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+    function fmt(text) {
+      return esc(text)
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/`([^`]+)`/g, "<code dir='ltr'>$1</code>");
+    }
+
+    function applyPrefs() {
+      document.documentElement.setAttribute("data-theme", theme);
+      document.getElementById("candThemeBtn").textContent = theme === "dark" ? "☀" : "☾";
+      document.querySelectorAll("#candLangSeg .seg-btn").forEach((b) => {
+        b.classList.toggle("active", b.getAttribute("data-mode") === langMode);
+      });
+    }
+
+    async function refreshPrompt() {
+      if (!sessionId) return;
+      try {
+        const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
+        if (!res.ok) return;
+        const d = await res.json();
+        const qs = d.questions || [];
+        if (qs.length === 0) return;
+        const idx = activeIndex >= 0 && activeIndex < qs.length ? activeIndex : qs.length - 1;
+        const sq = qs[idx];
+        const q = sq.question;
+
+        const showEn = langMode === "both" || langMode === "en";
+        const showAr = langMode === "both" || langMode === "ar";
+
+        // IMPORTANT: Intentionally NEVER render q.en.scenario / q.ar.scenario here,
+        // because scenario subtitles can reveal the diagnosis to the candidate.
+        let html = "";
+        if (showEn && q.en && q.en.question) {
+          html += `<div class="cand-card" lang="en" dir="ltr">${fmt(q.en.question)}</div>`;
+        }
+        if (showAr && q.ar && q.ar.question) {
+          html += `<div class="cand-card" lang="ar" dir="rtl" style="margin-top:16px;">${fmt(q.ar.question)}</div>`;
+        }
+
+        // Only show explicitly revealed incident clues (never interviewer look-for!)
+        if (q.scenario_steps && q.scenario_steps.length > 0) {
+          const rev = Math.max(1, sq.revealed_steps || 1);
+          html += q.scenario_steps
+            .slice(0, rev)
+            .map((st) => `
+              <div class="cand-clue" style="margin-top:14px;" dir="${showAr && !showEn ? "rtl" : "ltr"}">
+                <strong style="display:block;margin-bottom:6px;color:var(--accent);">${esc(showAr && !showEn ? st.title_ar : st.title_en)}</strong>
+                <div>${fmt(showAr && !showEn ? st.clue_ar : st.clue_en)}</div>
+              </div>`)
+            .join("");
+        }
+
+        document.getElementById("candContent").innerHTML = html;
+      } catch (_) {}
+    }
+
+    document.querySelectorAll("#candLangSeg .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        langMode = btn.getAttribute("data-mode");
+        applyPrefs();
+        refreshPrompt();
+      });
+    });
+
+    document.getElementById("candThemeBtn").addEventListener("click", () => {
+      theme = theme === "dark" ? "light" : "dark";
+      applyPrefs();
+    });
+
+    // Live sync from interviewer cockpit via BroadcastChannel
+    if ("BroadcastChannel" in window) {
+      const ch = new BroadcastChannel("interviewiq-candidate");
+      ch.onmessage = (ev) => {
+        if (ev.data && ev.data.sessionId === sessionId) {
+          if (typeof ev.data.idx === "number") activeIndex = ev.data.idx;
+          refreshPrompt();
+        }
+      };
+    }
+
+    applyPrefs();
+    refreshPrompt();
+    setInterval(refreshPrompt, 2500);
+  </script>
+</body>
+</html>

@@ -1,14 +1,16 @@
 /* ==========================================================================
-   InterviewIQ — Complete SPA Controller (Vanilla ES6, Offline-First, RTL/LTR)
+   InterviewIQ — Journey-First SPA Controller (Prepare · Run · Decide)
+   Focus Cockpit (Option A + Guided Next) · Separate Candidate Window · RTL/LTR
    ========================================================================== */
 
 const state = {
-  uiLang: localStorage.getItem("iq_ui_lang") || "en",
-  qMode: localStorage.getItem("iq_q_mode") || "both", // both | en | ar
-  candLang: "both",
+  // Single unified language mode: 'en' (LTR), 'both' (LTR UI + EN/AR split), 'ar' (RTL)
+  langMode: localStorage.getItem("iq_lang_mode") || "both",
   theme: localStorage.getItem("iq_theme") || "dark",
-  currentView: "dashboard",
+  currentView: "today",
   activeSessionId: localStorage.getItem("iq_active_session") || null,
+  isLiveRunning: false,
+  compactMode: false,
   sessionDetail: null,
   activeSqIndex: -1,
   topics: [],
@@ -17,12 +19,27 @@ const state = {
   timerHandle: null,
   autosaveHandle: null,
   evalDraft: null,
-  cheatTab: "all", // all | answer | hints
-  qbShowAnswers: false,
+  cheatTab: "answer", // answer | hints
+  selectedLibraryId: null,
+  interviewsTab: "candidates", // candidates | reports
+  selectedCandidateId: null,
+  selectedReportSessionId: null,
+  openMenuId: null,
 };
 
+const candChannel = "BroadcastChannel" in window ? new BroadcastChannel("interviewiq-candidate") : null;
+
+function isArUi() {
+  return state.langMode === "ar";
+}
+
+function uiLang() {
+  return isArUi() ? "ar" : "en";
+}
+
 function t(key) {
-  return (window.I18N[state.uiLang] && window.I18N[state.uiLang][key]) || key;
+  const l = uiLang();
+  return (window.I18N[l] && window.I18N[l][key]) || key;
 }
 
 function esc(s) {
@@ -70,17 +87,24 @@ function toast(msg) {
   el.className = "toast";
   el.textContent = msg;
   stack.appendChild(el);
-  setTimeout(() => el.remove(), 3400);
+  setTimeout(() => el.remove(), 3200);
+}
+
+function broadcastCandidateSync() {
+  if (candChannel && state.sessionDetail) {
+    candChannel.postMessage({
+      sessionId: state.sessionDetail.session.id,
+      idx: state.activeSqIndex,
+    });
+  }
 }
 
 function applyLocaleAndTheme() {
   const html = document.documentElement;
-  html.setAttribute("lang", state.uiLang);
-  html.setAttribute("dir", state.uiLang === "ar" ? "rtl" : "ltr");
+  html.setAttribute("lang", uiLang());
+  html.setAttribute("dir", isArUi() ? "rtl" : "ltr");
   html.setAttribute("data-theme", state.theme);
 
-  document.getElementById("uiLangLabel").textContent =
-    state.uiLang === "ar" ? "English (LTR)" : "العربية (RTL)";
   document.getElementById("themeToggle").textContent = state.theme === "dark" ? "☀" : "☾";
 
   document.querySelectorAll("[data-i18n]").forEach((el) => {
@@ -88,9 +112,15 @@ function applyLocaleAndTheme() {
     el.textContent = t(k);
   });
 
-  document.querySelectorAll("[data-qmode]").forEach((btn) => {
-    btn.classList.toggle("active", btn.getAttribute("data-qmode") === state.qMode);
+  document.querySelectorAll("[data-langmode]").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-langmode") === state.langMode);
   });
+
+  // Show LIVE nav shortcut ONLY when an interview is genuinely running
+  const liveNav = document.getElementById("navLiveCockpit");
+  if (liveNav) {
+    liveNav.classList.toggle("hidden", !state.isLiveRunning);
+  }
 }
 
 async function bootstrapReferenceData() {
@@ -104,7 +134,21 @@ async function bootstrapReferenceData() {
   state.domains = domains;
 }
 
+window.toggleMenu = function (menuId, ev) {
+  if (ev) ev.stopPropagation();
+  state.openMenuId = state.openMenuId === menuId ? null : menuId;
+  document.querySelectorAll(".dropdown-panel").forEach((el) => {
+    el.classList.toggle("hidden", el.id !== state.openMenuId);
+  });
+};
+
+function closeAllMenus() {
+  state.openMenuId = null;
+  document.querySelectorAll(".dropdown-panel").forEach((el) => el.classList.add("hidden"));
+}
+
 function navigate(view, params = {}) {
+  closeAllMenus();
   state.currentView = view;
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("active", b.getAttribute("data-view") === view);
@@ -112,138 +156,193 @@ function navigate(view, params = {}) {
   document.getElementById("sidebar").classList.remove("open");
 
   const titles = {
-    dashboard: t("nav_dashboard"),
-    start: t("nav_start"),
+    today: t("nav_today"),
+    start: t("btn_new_interview"),
     active: t("nav_active"),
-    bank: t("nav_bank"),
-    topics: t("nav_topics"),
-    candidates: t("nav_candidates"),
-    reports: t("nav_reports"),
+    interviews: t("nav_interviews"),
+    library: t("nav_library"),
     settings: t("nav_settings"),
   };
   document.getElementById("pageTitle").textContent = titles[view] || "InterviewIQ";
 
-  if (view === "dashboard") renderDashboard();
+  if (view === "today") renderToday();
   else if (view === "start") renderStartInterview();
-  else if (view === "active") renderActiveCockpit(params.sessionId || state.activeSessionId);
-  else if (view === "bank") renderQuestionBank(params);
-  else if (view === "topics") renderTopicsScreen();
-  else if (view === "candidates") renderCandidatesScreen();
-  else if (view === "reports") renderReportsScreen(params.sessionId);
+  else if (view === "active") renderFocusCockpit(params.sessionId || state.activeSessionId);
+  else if (view === "interviews") renderInterviewsWorkspace(params);
+  else if (view === "library") renderQuestionLibrary(params);
   else if (view === "settings") renderSettingsScreen();
 }
 
 /* ==========================================================================
-   1. DASHBOARD VIEW
+   1. TODAY VIEW (Action-First: Resume · Needs Wrap-Up · Start New Interview)
    ========================================================================== */
-async function renderDashboard() {
+async function renderToday() {
   const box = document.getElementById("viewContainer");
-  const data = await api("/api/dashboard");
-  const s = data.stats;
+  const [dash, sessions] = await Promise.all([api("/api/dashboard"), api("/api/sessions")]);
+  const ar = isArUi();
+  const s = dash.stats;
 
-  document.getElementById("activeBadge").classList.toggle("hidden", s.active_sessions === 0);
+  const activeList = sessions.filter((x) => x.status === "active");
+  const needsWrapup = activeList.filter((x) => x.evaluated_count > 0);
+  const inProgressOnly = activeList.filter((x) => x.evaluated_count === 0);
+  const completedList = sessions.filter((x) => x.status === "completed").slice(0, 5);
 
-  const rows = data.recent_sessions
-    .map(
-      (r) => `
-      <tr>
-        <td><strong>${esc(r.candidate_name)}</strong></td>
-        <td><span class="badge badge-level">${esc(r.target_role.toUpperCase())}</span></td>
-        <td><span class="badge ${r.status === "completed" ? "badge-reviewed" : "badge-draft"}">${esc(r.status)}</span></td>
-        <td>${r.asked_count}</td>
-        <td>${esc(r.final_recommendation || "—")}</td>
-        <td>
-          <button class="btn btn-sm btn-primary" onclick="resumeSession('${esc(r.id)}')">
-            ${state.uiLang === "ar" ? "فتح الجلسة" : "Open Cockpit"}
+  const draftWarn =
+    s.draft_questions > 0
+      ? `<div class="alert-banner" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <span>⚠ ${
+            ar
+              ? `تنبيه جاهزية البنك: <strong>${s.draft_questions} من ${s.total_questions}</strong> سؤالاً لا تزال في حالة مسودة (Draft) غير مراجعة.`
+              : `Bank Readiness Notice: <strong>${s.draft_questions} of ${s.total_questions}</strong> questions are still unreviewed drafts. Review answers in Question Library before live interviews.`
+          }</span>
+          <button class="btn btn-sm" onclick="navigate('library', {status:'draft'})">
+            ${ar ? "مراجعة المسودات ←" : "Review Drafts →"}
           </button>
-          <button class="btn btn-sm btn-ghost" onclick="navigate('reports', {sessionId:'${esc(r.id)}'})">
-            ${state.uiLang === "ar" ? "التقرير" : "Report"}
-          </button>
-        </td>
-      </tr>`
-    )
-    .join("");
+        </div>`
+      : "";
+
+  const sessionActionCard = (item, badgeTxt, badgeCls, primaryLbl, onPrimary) => `
+    <div class="suggestion-card" style="flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:15px;">${esc(item.candidate_name)}</strong>
+          <span class="badge badge-level">${esc(item.target_role.toUpperCase())}</span>
+          <span class="badge ${badgeCls}">${esc(badgeTxt)}</span>
+        </div>
+        <div style="font-size:12.5px;color:var(--text-secondary);margin-top:3px;">
+          ${ar ? `${item.evaluated_count} مقيّم من ${item.asked_count} سؤال` : `${item.evaluated_count} scored / ${item.asked_count} asked`}
+          · <span class="ltr-num">${fmtClock(item.elapsed_sec)}</span>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-sm btn-primary" onclick="${onPrimary}">${esc(primaryLbl)}</button>
+        <button class="btn btn-sm btn-ghost" onclick="navigate('interviews', {tab:'reports', sessionId:'${esc(item.id)}'})">
+          ${ar ? "التقرير" : "Report"}
+        </button>
+      </div>
+    </div>`;
 
   box.innerHTML = `
-    <div class="alert-banner">${esc(t("understanding_guardrail"))}</div>
+    ${draftWarn}
 
-    <div class="stats-grid">
-      <div class="stat-card">
-        <div class="stat-label">${esc(t("stat_questions"))}</div>
-        <div class="stat-value">${s.total_questions}</div>
-        <div class="stat-sub">14 Topics + Optional Modules (EN + AR)</div>
+    <!-- Hero Action Strip: Start / Prepare / Decide -->
+    <div class="panel" style="margin-bottom:20px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;">
+      <div>
+        <h2 style="margin:0 0 4px;font-size:20px;">${ar ? "استوديو المقابلات التقنية — جاهز للانطلاق" : "Ready to run a structured Java interview?"}</h2>
+        <div style="font-size:13.5px;color:var(--text-secondary);">
+          ${ar ? "حضّر الخطة، أجرِ المقابلة في وضع التركيز، وقرّر بناءً على الأدلة." : "Pick a candidate, confirm the role plan, run in Focus Cockpit, and decide from evidence."}
+        </div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">${esc(t("stat_reviewed"))}</div>
-        <div class="stat-value">${s.reviewed_questions} <span style="font-size:15px;color:var(--text-secondary)">/ ${s.draft_questions} draft</span></div>
-        <div class="stat-sub">Needs verification: ${s.needs_verification}</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">${esc(t("stat_candidates"))}</div>
-        <div class="stat-value">${s.total_candidates}</div>
-        <div class="stat-sub">Fairness-guarded profiles</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">${esc(t("stat_sessions"))}</div>
-        <div class="stat-value">${s.active_sessions} <span style="font-size:15px;color:var(--text-secondary)">/ ${s.completed_sessions} done</span></div>
-        <div class="stat-sub">Auto-backed-up SQLite WAL</div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button class="btn btn-primary" style="padding:10px 18px;font-size:14.5px;" onclick="navigate('start')">
+          ▶ ${esc(t("btn_new_interview"))}
+        </button>
+        <button class="btn" onclick="navigate('library')">
+          ${ar ? "مكتبة الأسئلة" : "Browse Library"} (${s.total_questions})
+        </button>
       </div>
     </div>
 
-    <div class="panel">
-      <div class="panel-header">
-        <h2 class="panel-title">${esc(t("recent_sessions"))}</h2>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <button class="btn btn-primary" onclick="navigate('start')">▶ ${esc(t("btn_new_interview"))}</button>
-          <button class="btn" onclick="navigate('bank')">❖ ${esc(t("btn_browse_bank"))}</button>
+    <div class="grid-2">
+      <!-- Column 1: Resume & Needs Wrap-Up -->
+      <div class="panel">
+        <div class="panel-header">
+          <h3 class="panel-title">${ar ? "استئناف المقابلات وبانتظار الإنهاء" : "Resume & Needs Wrap-Up"}</h3>
+          <span class="badge badge-topic">${activeList.length}</span>
         </div>
+        ${
+          activeList.length === 0
+            ? `<p style="color:var(--text-secondary);margin:8px 0;">${ar ? "لا توجد مقابلات مفتوحة حالياً." : "No open interviews right now. Click Start New Interview above."}</p>`
+            : needsWrapup
+                .map((x) =>
+                  sessionActionCard(
+                    x,
+                    ar ? "يحتاج إنهاء وقرار" : "Needs Wrap-Up",
+                    "badge-draft",
+                    ar ? "استئناف / إنهاء" : "Resume / Finish",
+                    `resumeSession('${esc(x.id)}')`
+                  )
+                )
+                .join("") +
+              inProgressOnly
+                .map((x) =>
+                  sessionActionCard(
+                    x,
+                    ar ? "قيد التقدم" : "In Progress",
+                    "badge-medium",
+                    ar ? "استئناف المقابلة" : "Resume",
+                    `resumeSession('${esc(x.id)}')`
+                  )
+                )
+                .join("")
+        }
       </div>
-      ${
-        data.recent_sessions.length === 0
-          ? `<p style="color:var(--text-secondary)">${esc(t("no_sessions"))}</p>`
-          : `<table class="data-table">
-              <thead>
-                <tr>
-                  <th>${state.uiLang === "ar" ? "المرشح" : "Candidate"}</th>
-                  <th>${state.uiLang === "ar" ? "الدور" : "Role"}</th>
-                  <th>${state.uiLang === "ar" ? "الحالة" : "Status"}</th>
-                  <th>${state.uiLang === "ar" ? "الأسئلة" : "Questions"}</th>
-                  <th>${state.uiLang === "ar" ? "القرار" : "Decision"}</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>${rows}</tbody>
-            </table>`
-      }
+
+      <!-- Column 2: Recent Decisions -->
+      <div class="panel">
+        <div class="panel-header">
+          <h3 class="panel-title">${ar ? "أحدث القرارات والتقارير المكتملة" : "Recently Completed Decisions"}</h3>
+          <button class="btn btn-sm btn-ghost" onclick="navigate('interviews')">${ar ? "عرض الكل ←" : "View All →"}</button>
+        </div>
+        ${
+          completedList.length === 0
+            ? `<p style="color:var(--text-secondary);margin:8px 0;">${ar ? "لم تكتمل أي مقابلة بعد." : "No completed interviews yet."}</p>`
+            : completedList
+                .map((x) =>
+                  sessionActionCard(
+                    x,
+                    x.final_recommendation || "Completed",
+                    "badge-reviewed",
+                    ar ? "فتح التقرير" : "Open Report",
+                    `navigate('interviews', {tab:'reports', sessionId:'${esc(x.id)}'})`
+                  )
+                )
+                .join("")
+        }
+      </div>
     </div>
   `;
 }
 
 window.resumeSession = function (id) {
   state.activeSessionId = id;
+  state.activeSqIndex = -1;
+  state.evalDraft = null;
+  state.isLiveRunning = true;
   localStorage.setItem("iq_active_session", id);
+  applyLocaleAndTheme();
   navigate("active", { sessionId: id });
 };
 
 /* ==========================================================================
-   2. START NEW INTERVIEW VIEW
+   2. START NEW INTERVIEW (Role Presets First + Optional Customize Plan + Draft Warning)
    ========================================================================== */
 async function renderStartInterview() {
   await bootstrapReferenceData();
-  const candidates = await api("/api/candidates");
+  const [candidates, dash] = await Promise.all([api("/api/candidates"), api("/api/dashboard")]);
+  const ar = isArUi();
   const box = document.getElementById("viewContainer");
 
   const candOpts = candidates
     .map((c) => `<option value="${esc(c.id)}">${esc(c.display_name)} (${esc(c.target_role)})</option>`)
     .join("");
 
-  const tplOpts = state.templates
-    .map(
-      (tp) =>
-        `<option value="${esc(tp.slug)}" data-role="${esc(tp.target_role)}" data-budget="${tp.default_time_budget_min}">
-          ${esc(state.uiLang === "ar" ? tp.name_ar : tp.name_en)} (${tp.default_time_budget_min}m)
-        </option>`
-    )
+  const defaultTplSlug = state.templates.find((x) => x.slug === "senior-backend")?.slug || state.templates[0]?.slug || "";
+
+  const roleCardsHtml = state.templates
+    .map((tp) => {
+      const topicCount = Object.keys(tp.topic_weights || {}).length;
+      return `
+        <button type="button" class="role-card ${tp.slug === defaultTplSlug ? "selected" : ""}" data-tpl="${esc(tp.slug)}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <strong style="font-size:14.5px;">${esc(ar ? tp.name_ar : tp.name_en)}</strong>
+            <span class="badge badge-level">${tp.default_time_budget_min}m</span>
+          </div>
+          <div style="font-size:12px;color:var(--text-secondary);margin-top:6px;">
+            ${topicCount} ${ar ? "مواضيع مهيأة مسبقاً" : "curated topics"} · ${esc(tp.target_role.toUpperCase())}
+          </div>
+        </button>`;
+    })
     .join("");
 
   const topicRows = state.topics
@@ -253,97 +352,104 @@ async function renderStartInterview() {
         <td>
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
             <input type="checkbox" class="st-topic-chk" data-slug="${esc(tp.slug)}" ${!tp.is_optional ? "checked" : ""} />
-            <strong>${esc(state.uiLang === "ar" ? tp.name_ar : tp.name_en)}</strong>
-            <span class="badge badge-topic">${tp.question_count} Q</span>
+            <strong>${esc(ar ? tp.name_ar : tp.name_en)}</strong>
+            <span class="badge badge-topic">${tp.question_count}</span>
           </label>
         </td>
-        <td>
-          <input type="number" step="0.2" min="0.2" max="5" class="input st-topic-weight" data-slug="${esc(tp.slug)}" value="1.5" style="max-width:95px" />
+        <td style="width:110px;">
+          <input type="number" step="0.2" min="0.2" max="5" class="input st-topic-weight" data-slug="${esc(tp.slug)}" value="1.5" />
         </td>
-        <td>
-          <select class="select st-topic-lvl" data-slug="${esc(tp.slug)}" style="max-width:110px">
-            <option value="1">L1 Basic</option>
-            <option value="2">L2 Practical</option>
-            <option value="3" selected>L3 Advanced</option>
-            <option value="4">L4 Production</option>
-            <option value="5">L5 Architect</option>
+        <td style="width:185px;">
+          <select class="select st-topic-lvl" data-slug="${esc(tp.slug)}">
+            <option value="1">Level 1 · Basic</option>
+            <option value="2">Level 2 · Practical</option>
+            <option value="3" selected>Level 3 · Advanced</option>
+            <option value="4">Level 4 · Production</option>
+            <option value="5">Level 5 · Architect</option>
           </select>
         </td>
       </tr>`
     )
     .join("");
 
+  const draftWarn =
+    dash.stats.draft_questions > 0
+      ? `<div class="alert-banner">
+          ⚠ ${
+            ar
+              ? `<strong>تنبيه قبل البدء:</strong> ${dash.stats.draft_questions} من ${dash.stats.total_questions} سؤالاً ما زالت مسودة (Draft) ولم تُراجع بعد.`
+              : `<strong>Pre-Interview Warning:</strong> ${dash.stats.draft_questions} of ${dash.stats.total_questions} questions in the bank are still marked <code>draft</code> (unreviewed).`
+          }
+        </div>`
+      : "";
+
   box.innerHTML = `
-    <div class="grid-2">
+    <div style="max-width:920px;margin-inline:auto;">
+      ${draftWarn}
+
       <div class="panel">
         <div class="panel-header">
-          <h2 class="panel-title">1. ${state.uiLang === "ar" ? "بيانات المرشح والقالب" : "Candidate & Role Profile"}</h2>
+          <h2 class="panel-title">${ar ? "1. اختر المرشح ومستوى الدور" : "1. Pick Candidate & Role Preset"}</h2>
+          <button class="btn btn-sm btn-ghost" onclick="navigate('today')">← ${ar ? "عودة" : "Back"}</button>
         </div>
 
-        <div class="form-group">
-          <label class="form-label">${esc(t("lbl_select_existing"))}</label>
-          <select class="select" id="existingCandSelect">
-            <option value="">${state.uiLang === "ar" ? "— إنشاء مرشح جديد بالأسفل —" : "— Create new candidate below —"}</option>
-            ${candOpts}
-          </select>
-        </div>
-
-        <div id="newCandFields">
+        <div class="grid-2">
           <div class="form-group">
-            <label class="form-label">${esc(t("lbl_candidate_name"))}</label>
-            <input class="input" id="candNameInput" placeholder="e.g. Ahmed M. / Candidate-104" />
+            <label class="form-label">${ar ? "مرشح جديد (الاسم أو الرمز)" : "New Candidate Name or Alias"}</label>
+            <input class="input" id="candNameInput" placeholder="e.g. Layla M. / Candidate-204" />
           </div>
-          <div class="grid-2">
-            <div class="form-group">
-              <label class="form-label">${esc(t("lbl_years_exp"))}</label>
-              <input type="number" min="0" max="40" class="input" id="candExpInput" placeholder="6" />
-            </div>
-            <div class="form-group">
-              <label class="form-label">${esc(t("lbl_ref_code"))}</label>
-              <input class="input" id="candRefInput" placeholder="REQ-JAVA-2026" />
-            </div>
+          <div class="form-group">
+            <label class="form-label">${ar ? "أو اختر مرشحاً مسجلاً" : "Or Pick Existing Candidate"}</label>
+            <select class="select" id="existingCandSelect">
+              <option value="">${ar ? "— إنشاء مرشح جديد —" : "— Create new candidate —"}</option>
+              ${candOpts}
+            </select>
           </div>
         </div>
 
-        <div class="form-group">
-          <label class="form-label">${esc(t("lbl_target_role"))}</label>
-          <select class="select" id="tplSelect">${tplOpts}</select>
+        <div class="grid-2" id="newCandMeta">
+          <div class="form-group">
+            <label class="form-label">${ar ? "سنوات الخبرة (اختياري)" : "Years of Experience (Optional)"}</label>
+            <input type="number" min="0" max="40" class="input" id="candExpInput" placeholder="6" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">${ar ? "المدة الزمنية (دقيقة)" : "Time Budget (Minutes)"}</label>
+            <input type="number" class="input" id="budgetInput" value="75" min="15" max="240" />
+          </div>
         </div>
 
-        <div class="form-group">
-          <label class="form-label">${esc(t("lbl_time_budget"))}</label>
-          <input type="number" class="input" id="budgetInput" value="75" min="15" max="240" />
-        </div>
+        <label class="form-label" style="margin-top:4px;display:block;">${ar ? "2. اختر قالب الدور الوظيفي" : "2. Choose Role Preset"}</label>
+        <div class="role-cards" id="roleCards">${roleCardsHtml}</div>
+
+        <!-- Optional Customize Plan (no cramped side table or truncated dropdowns!) -->
+        <details style="margin-block:12px 20px;">
+          <summary style="cursor:pointer;font-weight:700;color:var(--accent);font-size:13.5px;">
+            ⚙ ${ar ? "تخصيص خطة المواضيع والأوزان ومستويات البداية (اختياري)" : "Customize Topic Plan, Weights & Starting Levels (Optional)"}
+          </summary>
+          <div class="table-scroll" style="margin-top:12px;max-height:360px;overflow-y:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>${ar ? "الموضوع" : "Topic"}</th>
+                  <th>${ar ? "الوزن" : "Weight"}</th>
+                  <th>${ar ? "مستوى البداية" : "Start Level"}</th>
+                </tr>
+              </thead>
+              <tbody>${topicRows}</tbody>
+            </table>
+          </div>
+        </details>
 
         <button class="btn btn-primary" style="width:100%;padding-block:12px;font-size:15px;" id="launchSessionBtn">
-          ⚡ ${esc(t("btn_create_and_start"))}
+          ⚡ ${ar ? "بدء المقابلة في وضع التركيز (Focus Cockpit)" : "Launch Focus Interview Cockpit"}
         </button>
-      </div>
-
-      <div class="panel">
-        <div class="panel-header">
-          <h2 class="panel-title">2. ${state.uiLang === "ar" ? "خطة المواضيع والأوزان ومستوى البداية" : "Topic Plan, Weights & Starting Levels"}</h2>
-        </div>
-        <div style="max-height:520px;overflow-y:auto;" class="table-scroll">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>${state.uiLang === "ar" ? "الموضوع" : "Topic"}</th>
-                <th>${state.uiLang === "ar" ? "الوزن" : "Weight"}</th>
-                <th>${state.uiLang === "ar" ? "مستوى البداية" : "Start Level"}</th>
-              </tr>
-            </thead>
-            <tbody>${topicRows}</tbody>
-          </table>
-        </div>
       </div>
     </div>
   `;
 
-  const tplSelect = document.getElementById("tplSelect");
+  let selectedTplSlug = defaultTplSlug;
   const syncTemplateToTable = () => {
-    const slug = tplSelect.value;
-    const tpl = state.templates.find((x) => x.slug === slug);
+    const tpl = state.templates.find((x) => x.slug === selectedTplSlug);
     if (!tpl) return;
     document.getElementById("budgetInput").value = tpl.default_time_budget_min;
     document.querySelectorAll(".st-topic-chk").forEach((chk) => {
@@ -356,23 +462,31 @@ async function renderStartInterview() {
       if (has && lEl && tpl.starting_levels[s]) lEl.value = tpl.starting_levels[s];
     });
   };
-  tplSelect.addEventListener("change", syncTemplateToTable);
+
+  document.querySelectorAll(".role-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      selectedTplSlug = card.getAttribute("data-tpl");
+      document.querySelectorAll(".role-card").forEach((c) => c.classList.toggle("selected", c === card));
+      syncTemplateToTable();
+    });
+  });
   syncTemplateToTable();
 
   document.getElementById("existingCandSelect").addEventListener("change", (e) => {
-    document.getElementById("newCandFields").classList.toggle("hidden", Boolean(e.target.value));
+    const hasExisting = Boolean(e.target.value);
+    document.getElementById("candNameInput").disabled = hasExisting;
   });
 
   document.getElementById("launchSessionBtn").addEventListener("click", async () => {
     try {
       let candId = document.getElementById("existingCandSelect").value;
-      const tpl = state.templates.find((x) => x.slug === tplSelect.value);
+      const tpl = state.templates.find((x) => x.slug === selectedTplSlug);
       const role = tpl ? tpl.target_role : "senior";
 
       if (!candId) {
         const name = document.getElementById("candNameInput").value.trim();
         if (!name) {
-          toast(state.uiLang === "ar" ? "يرجى إدخال اسم أو رمز المرشح" : "Please enter candidate name/alias");
+          toast(ar ? "يرجى إدخال اسم أو رمز المرشح" : "Please enter candidate name or alias");
           return;
         }
         const expRaw = document.getElementById("candExpInput").value;
@@ -382,7 +496,7 @@ async function renderStartInterview() {
             display_name: name,
             target_role: role,
             years_experience: expRaw ? Number(expRaw) : null,
-            reference_code: document.getElementById("candRefInput").value.trim(),
+            reference_code: "",
             notes: "",
           }),
         });
@@ -402,8 +516,8 @@ async function renderStartInterview() {
         body: JSON.stringify({
           candidate_id: candId,
           target_role: role,
-          template_slug: tplSelect.value,
-          ui_lang: state.qMode,
+          template_slug: selectedTplSlug,
+          ui_lang: state.langMode,
           time_budget_min: Number(document.getElementById("budgetInput").value || 60),
           topics: chosenTopics,
         }),
@@ -412,9 +526,11 @@ async function renderStartInterview() {
       state.activeSessionId = session.session.id;
       state.activeSqIndex = -1;
       state.evalDraft = null;
+      state.isLiveRunning = true;
       localStorage.setItem("iq_active_session", state.activeSessionId);
+      applyLocaleAndTheme();
 
-      // Automatically ask the top adaptive opening suggestion if available
+      // Auto-ask top opening suggestion
       if (session.adaptive && session.adaptive.suggestions && session.adaptive.suggestions.length > 0) {
         await api(`/api/sessions/${state.activeSessionId}/ask`, {
           method: "POST",
@@ -433,31 +549,32 @@ async function renderStartInterview() {
 }
 
 /* ==========================================================================
-   3. ACTIVE INTERVIEW COCKPIT
+   3. OPTION A: FOCUS COCKPIT (Topics Rail | Question & Probes | Unified Score 1-6)
    ========================================================================== */
-async function renderActiveCockpit(sessionId) {
+async function renderFocusCockpit(sessionId) {
   clearInterval(state.timerHandle);
   const box = document.getElementById("viewContainer");
   if (!sessionId) {
-    box.innerHTML = `
-      <div class="panel" style="text-align:center;padding:48px;">
-        <h2>${state.uiLang === "ar" ? "لا توجد مقابلة نشطة محددة" : "No Active Interview Selected"}</h2>
-        <p style="color:var(--text-secondary)">${state.uiLang === "ar" ? "ابدأ مقابلة جديدة أو افتح جلسة سابقة من لوحة التحكم." : "Start a new interview or resume one from the Dashboard."}</p>
-        <button class="btn btn-primary" onclick="navigate('start')">▶ ${esc(t("btn_new_interview"))}</button>
-      </div>`;
+    state.isLiveRunning = false;
+    applyLocaleAndTheme();
+    navigate("today");
     return;
   }
 
   try {
     const detail = await api(`/api/sessions/${sessionId}`);
     state.sessionDetail = detail;
+    state.isLiveRunning = detail.session.status === "active";
+    applyLocaleAndTheme();
+
     if (state.activeSqIndex < 0 || state.activeSqIndex >= detail.questions.length) {
       state.activeSqIndex = detail.questions.length - 1;
     }
-    paintCockpit();
+    paintFocusCockpit();
+    broadcastCandidateSync();
     startSessionTimer();
   } catch (err) {
-    box.innerHTML = `<div class="panel"><p>${esc(err.message)}</p><button class="btn btn-primary" onclick="navigate('start')">${esc(t("btn_new_interview"))}</button></div>`;
+    box.innerHTML = `<div class="panel"><p>${esc(err.message)}</p><button class="btn btn-primary" onclick="navigate('today')">Back to Today</button></div>`;
   }
 }
 
@@ -474,564 +591,53 @@ function startSessionTimer() {
   }, 1000);
 }
 
-function paintCockpit() {
-  const d = state.sessionDetail;
-  const s = d.session;
-  const box = document.getElementById("viewContainer");
-  const curSq = d.questions[state.activeSqIndex] || null;
-
-  // Initialize evalDraft ONLY when switching to a different session_question_id so in-progress clicks/notes are never wiped!
-  if (curSq) {
-    if (!state.evalDraft || state.evalDraft.sq_id !== curSq.session_question_id) {
-      const ev = curSq.evaluation;
-      const kps = (curSq.question.knowledge_points || []).map((k) => {
-        const found = ev && ev.kp_results ? ev.kp_results.find((x) => x.kp_code === k.id) : null;
-        return { kp_code: k.id, status: found ? found.status : "hit" };
-      });
-      state.evalDraft = {
-        sq_id: curSq.session_question_id,
-        outcome: ev ? ev.outcome : "STRONG",
-        score: ev ? ev.score : 4,
-        practical_rating: ev ? ev.practical_rating : null,
-        problem_solving_rating: ev ? ev.problem_solving_rating : null,
-        depth_rating: ev ? ev.depth_rating : null,
-        communication_rating: ev ? ev.communication_rating : null,
-        memorization_flag: ev ? ev.memorization_flag : "none",
-        twist_asked: ev ? ev.twist_asked : false,
-        twist_passed: ev ? ev.twist_passed : null,
-        hints_used: ev ? ev.hints_used : 0,
-        notes: ev ? ev.notes : "",
-        kp_results: kps,
-      };
-    }
-  } else {
+function initEvalDraftForQuestion(curSq) {
+  if (!curSq) {
     state.evalDraft = null;
+    return;
   }
+  if (state.evalDraft && state.evalDraft.sq_id === curSq.session_question_id) {
+    return;
+  }
+  const ev = curSq.evaluation;
+  // CRITICAL FIX #2: Zero preselected defaults on fresh questions!
+  // Nothing is highlighted until the interviewer explicitly chooses a score or flag.
+  const kps = (curSq.question.knowledge_points || []).map((k) => {
+    const found = ev && ev.kp_results ? ev.kp_results.find((x) => x.kp_code === k.id) : null;
+    return { kp_code: k.id, status: found ? found.status : null };
+  });
 
-  const topicStrip = d.topics
-    .map(
-      (tp) => `
-      <button class="topic-pill ${tp.topic_slug === d.current_topic_slug ? "current" : ""} ${tp.status === "closed" ? "closed" : ""}"
-              onclick="switchTopicCursor('${esc(tp.topic_slug)}')">
-        <span>${esc(state.uiLang === "ar" ? tp.name_ar : tp.name_en)}</span>
-        <span class="badge badge-level">L${tp.current_level} · Ceil L${tp.ceiling_level}</span>
-      </button>`
-    )
-    .join("");
-
-  const qTabs = d.questions
-    .map(
-      (q, idx) => `
-      <button class="btn btn-sm ${idx === state.activeSqIndex ? "btn-primary" : "btn-ghost"}"
-              onclick="selectSessionQuestion(${idx})">
-        Q${idx + 1}: ${esc(q.question.id || "ADHOC")} ${q.evaluation ? `(${q.evaluation.score}/6)` : "•"}
-      </button>`
-    )
-    .join("");
-
-  const closeBanner =
-    d.adaptive && d.adaptive.should_close_topic
-      ? `<div class="alert-banner" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-          <span>⚠ ${esc(state.uiLang === "ar" ? d.adaptive.close_reason_ar : d.adaptive.close_reason_en)}</span>
-          <button class="btn btn-sm" onclick="closeCurrentTopic('${esc(d.current_topic_slug)}')">
-            ${state.uiLang === "ar" ? "إغلاق هذا الموضوع" : "Close Topic"}
-          </button>
-        </div>`
-      : "";
-
-  const suggestionsHtml = (d.adaptive.suggestions || [])
-    .map(
-      (sg) => `
-      <div class="suggestion-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <div>
-            <code dir="ltr">${esc(sg.question_id)}</code>
-            <span class="badge badge-level">L${sg.level}</span>
-            <span class="badge badge-topic">${esc(sg.question_type)}</span>
-          </div>
-          <button class="btn btn-sm btn-primary" onclick="askQuestionById('${esc(sg.question_id)}', 'suggested')">
-            ${state.uiLang === "ar" ? "اطرح هذا السؤال ←" : "Ask Next →"}
-          </button>
-        </div>
-        <div style="font-size:13px;">${esc(state.uiLang === "ar" ? sg.title_ar : sg.title_en)}</div>
-        <div class="suggestion-reason">↳ ${esc(state.uiLang === "ar" ? sg.reason_ar : sg.reason_en)}</div>
-      </div>`
-    )
-    .join("");
-
-  box.innerHTML = `
-    <!-- Header Bar -->
-    <div class="panel" style="margin-block-end:16px;padding:14px 18px;">
-      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
-        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-          <strong style="font-size:17px;">${esc(s.candidate_name)}</strong>
-          <span class="badge badge-level">${esc(s.target_role.toUpperCase())}</span>
-          <span class="timer-chip" id="liveTimerChip">${fmtClock(s.elapsed_sec)} / ${s.time_budget_min}:00</span>
-          <span class="badge badge-reviewed">
-            Tech: ${d.live_scores.technical_overall !== null ? d.live_scores.technical_overall.toFixed(2) + "/6" : "—"}
-          </span>
-        </div>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;">
-          <button class="btn btn-sm" onclick="openCandidateScreenShare()">🖥 ${esc(t("btn_candidate_view"))}</button>
-          <button class="btn btn-sm" onclick="openManualPickerModal()">❖ ${esc(t("btn_pick_manual"))}</button>
-          <button class="btn btn-sm" onclick="openAdhocModal()">${esc(t("btn_adhoc"))}</button>
-          <button class="btn btn-sm" onclick="openDomainAssessmentModal()">🏢 ${esc(t("btn_domain_mod"))}</button>
-          <button class="btn btn-sm" onclick="openSysDesignModal()">🏗 ${esc(t("btn_sysdesign_mod"))}</button>
-          <button class="btn btn-sm btn-success" onclick="openWrapupModal()">✓ ${esc(t("btn_wrapup"))}</button>
-        </div>
-      </div>
-    </div>
-
-    ${closeBanner}
-
-    <!-- Topic Progress Cursors -->
-    <div class="topic-strip">${topicStrip}</div>
-
-    <!-- Asked Questions Timeline Tabs -->
-    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-block-end:16px;">${qTabs}</div>
-
-    <div class="cockpit-grid">
-      <!-- LEFT: Question, Twist, Incident Steps, Indicators -->
-      <div>
-        ${curSq ? renderActiveQuestionCard(curSq) : renderEmptyQuestionCard()}
-      </div>
-
-      <!-- RIGHT: Sticky Evaluation Dock & Deterministic Suggestions -->
-      <div class="cockpit-side">
-        ${curSq ? renderEvaluationPanel(curSq) : ""}
-        <div class="panel">
-          <div class="panel-header">
-            <h3 class="panel-title">${esc(t("suggestions_title"))}</h3>
-          </div>
-          ${
-            suggestionsHtml ||
-            `<p style="color:var(--text-secondary)">${state.uiLang === "ar" ? "لا توجد أسئلة متبقية مطابقة؛ اختر يدوياً من البنك أو انتقل للتقرير." : "No remaining unasked matches; pick manually from bank or wrap up."}</p>`
-          }
-        </div>
-      </div>
-    </div>
-  `;
-
-  bindEvaluationHandlers();
-}
-
-function renderEmptyQuestionCard() {
-  return `
-    <div class="panel" style="padding:36px;text-align:center;">
-      <h3>${state.uiLang === "ar" ? "اختر سؤال البداية من الاقتراحات على الجانب أو من بنك الأسئلة" : "Pick your opening question from the suggestions panel or Question Bank"}</h3>
-      <button class="btn btn-primary" onclick="openManualPickerModal()">❖ ${esc(t("btn_pick_manual"))}</button>
-    </div>`;
-}
-
-function getInteractionPlaybook(qType, isAr) {
-  const typeCueEn = {
-    troubleshooting: "Ask for hypotheses first, then ask which exact command, log, or metric proves each hypothesis before jumping to fixes.",
-    "code-reading": "Let the candidate trace the snippet line-by-line out loud; stay quiet when they pause and watch if they catch subtle runtime bugs.",
-    "trade-off": "Challenge their first choice by changing one scale or consistency constraint — strong engineers name when NOT to use their pick.",
-    "failure-mode": "Push them to trace the exact blast radius step-by-step when the dependency hangs or crashes mid-flight.",
-    "staged-incident": "Do NOT reveal the next clue early! Ask what they check first and log their conclusion before clicking 'Reveal Next Clue'.",
-    "teach-back": "Play the role of a curious junior developer — ask naive 'Wait, why?' follow-ups to test whether they truly own the mental model.",
-    experience: "Listen for 'I' vs 'We' — gently ask which exact class, query, or production bug THEY personally authored and fixed.",
-    scenario: "Ask them to map concepts directly to the scenario rather than reciting textbook definitions.",
+  state.evalDraft = {
+    sq_id: curSq.session_question_id,
+    score: ev && ev.outcome !== "NO_ANSWER" ? ev.score : null,
+    is_memorized: ev ? ev.outcome === "MEMORIZED" || ev.memorization_flag !== "none" : false,
+    is_skipped: ev ? ev.outcome === "NO_ANSWER" : false,
+    practical_rating: ev ? ev.practical_rating : null,
+    problem_solving_rating: ev ? ev.problem_solving_rating : null,
+    depth_rating: ev ? ev.depth_rating : null,
+    communication_rating: ev ? ev.communication_rating : null,
+    twist_asked: ev ? ev.twist_asked : false,
+    twist_passed: ev ? ev.twist_passed : null,
+    hints_used: ev ? ev.hints_used : 0,
+    notes: ev ? ev.notes : "",
+    kp_results: kps,
   };
-  const typeCueAr = {
-    troubleshooting: "اطلب منه الفرضيات أولاً، ثم اسأله عن الأمر أو السجل أو المقياس الذي يثبت كل فرضية قبل القفز للحل.",
-    "code-reading": "دع المرشح يتتبع الكود سطراً بسطر بصوت عالٍ؛ لا تقاطعه وراقب هل يلتقط أخطاء وقت التشغيل الدقيقة.",
-    "trade-off": "تحدّ اختياره الأول بتغيير قيد واحد في الحمل أو الاتساق — المهندس الحقيقي يعرف متى لا يستخدم أداته المفضلة.",
-    "failure-mode": "اطلب منه تتبع نطاق الأثر خطوة بخطوة لحظة تعطل أو بطء الخدمة التابعة في منتصف العملية.",
-    "staged-incident": "لا تكشف الدليل التالي مبكراً! اسأله ماذا يفحص أولاً وسجّل استنتاجه قبل الضغط على 'Reveal Next Clue'.",
-    "teach-back": "تقمّص دور مطور مبتدئ واسأل 'لماذا؟' لتتأكد أنه يفهم الآلية بعمق ولا يردد تعريفاً محفوظاً.",
-    experience: "انتبه لـ 'أنا' مقابل 'نحن' — اسأله بلطف عن الجزء أو الاستعلام أو الخطأ الذي كتبه وأصلحه بنفسه.",
-    scenario: "اطلب منه ربط المفاهيم مباشرة بالسيناريو المطروح بدلاً من سرد تعريفات نظرية عامة.",
-  };
-
-  if (isAr) {
-    return [
-      { title: "1. اطرح السيناريو واصمت 5–10 ثوانٍ", body: typeCueAr[qType] || typeCueAr.scenario },
-      { title: "2. اسأل 'لماذا؟' (آلية العمل)", body: "إذا ذكر مصطلحاً (مثل volatile أو Outbox)، اسأله: 'اشرح لي ما يحدث داخلياً خطوة بخطوة'." },
-      { title: "3. وجّهه بالتلميحات عند التعثر", body: "إذا توقف لأكثر من 30 ثانية، قدّم التلميح رقم 1 أدناه واضغط (+1 تلميح) دون قراءة الإجابة النموذجية." },
-      { title: "4. اختبره بسؤال Twist والتحقق", body: "اطرح سؤال الالتفاف (Twist) ثم اسأله: 'ما الأداة أو المقياس الذي يؤكد ذلك في الإنتاج؟'" },
-    ];
-  }
-  return [
-    { title: "1. Present & Pause (5–10s)", body: typeCueEn[qType] || typeCueEn.scenario },
-    { title: "2. Probe the Mechanism (WHY)", body: "If they name a buzzword (e.g., volatile, Outbox), ask: 'Walk me through what happens under the hood step by step.'" },
-    { title: "3. Nudge with Hints if Stuck", body: "If stalled >30s, share Hint #1 below and click (+1 Hint). Never read the Answer Key aloud." },
-    { title: "4. Deliver Twist & Verify", body: "Ask the Twist Probe, then verify: 'What command, metric, or log confirms this in production?'" },
-  ];
 }
 
-window.recordHintUsed = function () {
-  if (!state.evalDraft) return;
-  syncDraftFromDom();
-  state.evalDraft.hints_used = (state.evalDraft.hints_used || 0) + 1;
-  paintCockpit();
-  toast(
-    state.uiLang === "ar"
-      ? `تم تسجيل استخدام تلميح (المجموع: ${state.evalDraft.hints_used})`
-      : `Logged hint used (Total: ${state.evalDraft.hints_used})`
-  );
-};
-
-window.setCheatTab = function (tab) {
-  syncDraftFromDom();
-  state.cheatTab = tab;
-  paintCockpit();
-};
-
-function renderActiveQuestionCard(sq) {
-  const q = sq.question;
-  const showEn = state.qMode === "both" || state.qMode === "en";
-  const showAr = state.qMode === "both" || state.qMode === "ar";
-  const singleCol = !(showEn && showAr);
-
-  const easierBtns = ((q.links && q.links.easier) || [])
-    .map((id) => `<button class="btn btn-sm btn-ghost" onclick="askQuestionById('${esc(id)}','manual')">↓ Easier: ${esc(id)}</button>`)
-    .join("");
-  const harderBtns = ((q.links && q.links.harder) || [])
-    .map((id) => `<button class="btn btn-sm btn-ghost" onclick="askQuestionById('${esc(id)}','manual')">↑ Harder: ${esc(id)}</button>`)
-    .join("");
-
-  // Staged Incident Simulation Progressive Clues
-  let stagedHtml = "";
-  if (q.scenario_steps && q.scenario_steps.length > 0) {
-    const revealed = Math.max(1, sq.revealed_steps || 1);
-    const stepsCards = q.scenario_steps
-      .slice(0, revealed)
-      .map((st, idx) => {
-        const noteVal = (sq.step_notes && sq.step_notes[idx]) || "";
-        return `
-          <div class="lang-box" style="margin-block-end:10px;border-inline-start:3px solid var(--rose);">
-            <strong>${esc(state.uiLang === "ar" ? st.title_ar : st.title_en)}</strong>
-            <p style="margin:6px 0;">${formatCodeInline(state.uiLang === "ar" ? st.clue_ar : st.clue_en)}</p>
-            ${st.expected_inquiry_en ? `<div style="font-size:12px;color:var(--emerald)">Interviewer look-for: ${esc(st.expected_inquiry_en)}</div>` : ""}
-            <input class="input incident-step-note" data-step-idx="${idx}" placeholder="${state.uiLang === "ar" ? "سجّل ما طلبه المرشح واستنتاجه في هذه الخطوة..." : "Log what candidate asked for & concluded at this step..."}" value="${esc(noteVal)}" style="margin-top:8px;" />
-          </div>`;
-      })
-      .join("");
-
-    const canRevealMore = revealed < q.scenario_steps.length;
-    stagedHtml = `
-      <div class="twist-box" style="background:var(--rose-soft);border-color:rgba(244,63,94,0.35);">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <strong>🚨 Staged Production Incident Clues (${revealed} / ${q.scenario_steps.length})</strong>
-          <div style="display:flex;gap:8px;">
-            <button class="btn btn-sm" onclick="saveIncidentSteps('${esc(sq.session_question_id)}', ${revealed})">Save Step Notes</button>
-            ${
-              canRevealMore
-                ? `<button class="btn btn-sm btn-primary" onclick="saveIncidentSteps('${esc(sq.session_question_id)}', ${revealed + 1})">Reveal Next Clue (${revealed + 1}/${q.scenario_steps.length})</button>`
-                : ""
-            }
-          </div>
-        </div>
-        ${stepsCards}
-      </div>`;
+function deriveOutcomeFromDraft(ed) {
+  if (ed.is_skipped) return { outcome: "NO_ANSWER", score: 1, memo: "none" };
+  if (ed.is_memorized) {
+    return {
+      outcome: "MEMORIZED",
+      score: ed.score || 2,
+      memo: ed.twist_asked && ed.twist_passed === false ? "confirmed" : "suspected",
+    };
   }
-
-  const twistHas = q.twist_probe && (q.twist_probe.en || q.twist_probe.ar);
-  const twistHtml = twistHas
-    ? `
-      <div class="twist-box">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <strong>⚡ ${esc(t("twist_title"))}</strong>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <label style="font-size:12.5px;cursor:pointer;">
-              <input type="checkbox" id="twistAskedChk" ${state.evalDraft.twist_asked ? "checked" : ""} />
-              ${state.uiLang === "ar" ? "تم طرح الـ Twist" : "Twist Asked"}
-            </label>
-            <select class="select" id="twistPassedSel" style="width:auto;padding:3px 8px;font-size:12px;">
-              <option value="" ${state.evalDraft.twist_passed === null ? "selected" : ""}>— Result —</option>
-              <option value="true" ${state.evalDraft.twist_passed === true ? "selected" : ""}>✓ Adapted / Passed</option>
-              <option value="false" ${state.evalDraft.twist_passed === false ? "selected" : ""}>✕ Broke / Memorized</option>
-            </select>
-          </div>
-        </div>
-        ${showEn && q.twist_probe.en ? `<p lang="en" dir="ltr" style="margin:8px 0 4px;">${formatCodeInline(q.twist_probe.en)}</p>` : ""}
-        ${showAr && q.twist_probe.ar ? `<p lang="ar" dir="rtl" style="margin:4px 0 0;">${formatCodeInline(q.twist_probe.ar)}</p>` : ""}
-      </div>`
-    : "";
-
-  const strongList = (q.strong_indicators || []).map((x) => `<li>${formatCodeInline(x)}</li>`).join("");
-  const weakList = (q.weak_indicators || [])
-    .concat((q.misconceptions || []).map((m) => `Misconception: ${m}`))
-    .map((x) => `<li>${formatCodeInline(x)}</li>`)
-    .join("");
-  const isArUi = state.uiLang === "ar";
-  const kpAnswerList = (q.knowledge_points || [])
-    .map((k) => `<li><code dir="ltr">${esc(k.id)}</code> — ${formatCodeInline(k.text)}</li>`)
-    .join("");
-  const criteriaList = (q.evaluation_criteria || [])
-    .map((c) => `<li>${formatCodeInline(c)}</li>`)
-    .join("");
-
-  const rawHintsEn = (q.hints && q.hints.en) || [];
-  const rawHintsAr = (q.hints && q.hints.ar) || [];
-  const activeHints =
-    state.qMode === "ar"
-      ? rawHintsAr.length ? rawHintsAr : rawHintsEn
-      : state.qMode === "en"
-        ? rawHintsEn.length ? rawHintsEn : rawHintsAr
-        : isArUi
-          ? rawHintsAr.length ? rawHintsAr : rawHintsEn
-          : rawHintsEn.length ? rawHintsEn : rawHintsAr;
-
-  const hintsRowsHtml = activeHints
-    .map(
-      (h, idx) => `
-      <div class="hint-row">
-        <div><strong>#${idx + 1}:</strong> ${formatCodeInline(h)}</div>
-        <button type="button" class="btn btn-sm btn-ghost" onclick="recordHintUsed()" title="${isArUi ? "سجّل أنك أعطيت هذا التلميح للمرشح" : "Log that you gave this hint to the candidate"}">
-          ${isArUi ? "+1 تلميح" : "+1 Hint"}
-        </button>
-      </div>`
-    )
-    .join("");
-
-  const playbookHtml = getInteractionPlaybook(q.type, isArUi)
-    .map(
-      (step) => `
-      <div class="playbook-step">
-        <strong>${esc(step.title)}</strong>
-        <div>${esc(step.body)}</div>
-      </div>`
-    )
-    .join("");
-
-  return `
-    <div class="panel">
-      <div class="panel-header">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <code dir="ltr" style="font-size:13.5px;font-weight:800;">${esc(q.id)}</code>
-          <span class="badge badge-level">Level ${q.level}</span>
-          <span class="badge badge-topic">${esc(q.topic)} / ${esc(q.subtopic)}</span>
-          <span class="badge badge-draft">${esc(q.type)}</span>
-          <span class="badge badge-medium">Origin: ${esc(sq.origin)}</span>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">${easierBtns}${harderBtns}</div>
-      </div>
-
-      <!-- Bilingual Question & Scenario -->
-      <div class="bilingual-grid ${singleCol ? "single-col" : ""}">
-        ${
-          showEn
-            ? `<div class="lang-box" lang="en" dir="ltr">
-                <span class="lang-tag">English (LTR)</span>
-                ${q.en.scenario ? `<div class="scenario-strip">${formatCodeInline(q.en.scenario)}</div>` : ""}
-                <p class="question-main-text">${formatCodeInline(q.en.question)}</p>
-              </div>`
-            : ""
-        }
-        ${
-          showAr
-            ? `<div class="lang-box" lang="ar" dir="rtl">
-                <span class="lang-tag">العربية (RTL)</span>
-                ${q.ar.scenario ? `<div class="scenario-strip">${formatCodeInline(q.ar.scenario)}</div>` : ""}
-                <p class="question-main-text">${formatCodeInline(q.ar.question)}</p>
-              </div>`
-            : ""
-        }
-      </div>
-
-      <!-- Depth Probe Ladder -->
-      <div class="ladder-steps" title="${esc(t("ladder_title"))}">
-        <span class="ladder-chip">1. WHAT happens</span>
-        <span class="ladder-chip">2. WHY (Mechanism)</span>
-        <span class="ladder-chip" style="border-color:var(--amber);color:var(--amber)">3. WHAT IF (Twist)</span>
-        <span class="ladder-chip">4. HOW TO VERIFY (Tool / Metric / Log)</span>
-        <span class="ladder-chip">5. WHEN NOT TO USE</span>
-      </div>
-
-      ${stagedHtml}
-      ${twistHtml}
-
-      <!-- Tabbed Interviewer-Only Cheat Sheet (Hidden in Candidate View) -->
-      <div style="margin-block-start:18px;">
-        <div class="cheat-tabs" role="tablist">
-          <button type="button" class="cheat-tab ${state.cheatTab === "all" ? "active" : ""}" onclick="setCheatTab('all')">
-            ${isArUi ? "الكل (دليل المحاور)" : "All Guidance"}
-          </button>
-          <button type="button" class="cheat-tab ${state.cheatTab === "answer" ? "active" : ""}" onclick="setCheatTab('answer')">
-            ✅ ${isArUi ? "الإجابة الصحيحة و Twist" : "Answer Key & Indicators"}
-          </button>
-          <button type="button" class="cheat-tab ${state.cheatTab === "hints" ? "active" : ""}" onclick="setCheatTab('hints')">
-            💡 ${isArUi ? `التلميحات وكيف تتفاعل (${activeHints.length})` : `Hints & How to Interact (${activeHints.length})`}
-          </button>
-        </div>
-
-        ${
-          state.cheatTab === "all" || state.cheatTab === "answer"
-            ? `<!-- 1. Expected Correct Answer & Twist Key -->
-               <div class="answer-key-box">
-                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
-                   <strong style="color:var(--emerald)">✅ ${isArUi ? "مفتاح الإجابة الصحيحة المتوقعة وإجابة الـ Twist (للمحاور فقط — لا تقرأه حرفياً)" : "Expected Correct Answer & Twist Key (Interviewer Reference — Never Read Aloud)"}</strong>
-                 </div>
-                 ${
-                   kpAnswerList
-                     ? `<div style="font-size:12.5px;font-weight:700;margin-top:4px;">${isArUi ? "عناصر الإجابة الصحيحة الأساسية:" : "Core Correct Answer Outline:"}</div>
-                        <ul style="margin:4px 0 8px;padding-inline-start:18px;font-size:13px;">${kpAnswerList}</ul>`
-                     : ""
-                 }
-                 ${
-                   criteriaList
-                     ? `<div style="font-size:12.5px;font-weight:700;color:var(--amber);">${isArUi ? "إجابة سؤال الـ Twist ومعيار الاجتياز:" : "Expected Twist Answer & Passing Criteria:"}</div>
-                        <ul style="margin:4px 0 0;padding-inline-start:18px;font-size:13px;">${criteriaList}</ul>`
-                     : ""
-                 }
-               </div>
-
-               <!-- 2. Strong vs Weak Indicators -->
-               <div class="grid-2" style="margin-bottom:12px;">
-                 <div class="lang-box" style="border-inline-start:3px solid var(--emerald);">
-                   <strong style="color:var(--emerald)">✓ ${esc(t("strong_title"))}</strong>
-                   <ul style="margin:8px 0 0;padding-inline-start:18px;font-size:13px;">${strongList || "<li>Explains causal mechanism and verification steps</li>"}</ul>
-                 </div>
-                 <div class="lang-box" style="border-inline-start:3px solid var(--rose);">
-                   <strong style="color:var(--rose)">⚑ ${esc(t("weak_title"))}</strong>
-                   <ul style="margin:8px 0 0;padding-inline-start:18px;font-size:13px;">${weakList || "<li>Recites textbook definition without trade-offs</li>"}</ul>
-                 </div>
-               </div>`
-            : ""
-        }
-
-        ${
-          state.cheatTab === "all" || state.cheatTab === "hints"
-            ? `<!-- 3. Question-Specific Coaching Hints + How to Interact Playbook -->
-               <div class="playbook-box">
-                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
-                   <strong style="color:var(--accent)">💡 ${isArUi ? "تلميحات توجيه المرشح (إذا تعثر) وكيف تتفاعل معه" : "Coaching Hints (If Candidate Stalls) & How to Interact"}</strong>
-                   <span class="badge badge-topic">${isArUi ? `التلميحات المستخدمة: ${state.evalDraft.hints_used}` : `Hints Used: ${state.evalDraft.hints_used}`}</span>
-                 </div>
-                 ${
-                   hintsRowsHtml ||
-                   `<div class="hint-row"><div>${isArUi ? "اطلب من المرشح تتبع الحالة خطوة بخطوة وتسمية الأداة التي سيتحقق بها في الإنتاج." : "Ask the candidate to trace the failure step-by-step and name the exact production tool/metric they would inspect."}</div><button type="button" class="btn btn-sm btn-ghost" onclick="recordHintUsed()">+1 Hint</button></div>`
-                 }
-                 <div style="font-size:12px;font-weight:700;margin-top:12px;color:var(--text-secondary);">
-                   🧭 ${isArUi ? `دليل التفاعل مع المرشح (نمط السؤال: ${q.type}):` : `How to Interact with the Candidate (${q.type} flow):`}
-                 </div>
-                 <div class="playbook-steps">${playbookHtml}</div>
-               </div>`
-            : ""
-        }
-      </div>
-    </div>
-  `;
-}
-
-function renderEvaluationPanel(sq) {
-  const q = sq.question;
-  const ed = state.evalDraft;
-  const outcomes = [
-    ["EXCEPTIONAL", "Exceptional"],
-    ["STRONG", "Strong"],
-    ["CORRECT", "Correct (Shallow)"],
-    ["PARTIAL", "Partial"],
-    ["MEMORIZED", "Memorized ⚑"],
-    ["INCORRECT", "Incorrect"],
-    ["NO_ANSWER", "No Answer / Skip"],
-  ];
-
-  const outBtns = outcomes
-    .map(
-      ([code, lbl]) => `
-      <button type="button" class="choice-btn outcome-btn ${code === "MEMORIZED" ? "memo-warn" : ""} ${ed.outcome === code ? "selected" : ""}"
-              data-outcome="${code}">${esc(lbl)}</button>`
-    )
-    .join("");
-
-  const scoreBtns = [1, 2, 3, 4, 5, 6]
-    .map((n) => {
-      const tone = n <= 2 ? "score-low" : n === 3 ? "score-mid" : n >= 5 ? "score-high" : "";
-      return `
-      <button type="button" class="choice-btn score-btn ${tone} ${ed.score === n ? "selected" : ""}"
-              data-score="${n}" title="${esc(window.SCORE_LABELS[state.uiLang][n])}">
-        ${esc(window.SCORE_LABELS[state.uiLang][n])}
-      </button>`;
-    })
-    .join("");
-
-  const kpRows = (q.knowledge_points || [])
-    .map((k) => {
-      const cur = (ed.kp_results.find((x) => x.kp_code === k.id) || { status: "hit" }).status;
-      return `
-        <div class="kp-row">
-          <span><code dir="ltr">${esc(k.id)}</code> ${esc(k.text)}</span>
-          <div class="kp-toggles">
-            <button type="button" class="kp-btn ${cur === "hit" ? "active-hit" : ""}" data-kp="${esc(k.id)}" data-st="hit">Hit</button>
-            <button type="button" class="kp-btn ${cur === "partial" ? "active-partial" : ""}" data-kp="${esc(k.id)}" data-st="partial">Partial</button>
-            <button type="button" class="kp-btn ${cur === "missed" ? "active-missed" : ""}" data-kp="${esc(k.id)}" data-st="missed">Missed</button>
-          </div>
-        </div>`;
-    })
-    .join("");
-
-  const dimSelect = (id, label, val) => `
-    <div class="form-group" style="margin-bottom:8px;">
-      <label class="form-label">${esc(label)}</label>
-      <select class="select dim-sel" id="${id}" style="padding:6px 8px;font-size:12.5px;">
-        <option value="">— Optional —</option>
-        ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${val === n ? "selected" : ""}>${esc(window.SCORE_LABELS[state.uiLang][n])}</option>`).join("")}
-      </select>
-    </div>`;
-
-  return `
-    <div class="panel">
-      <div class="panel-header">
-        <h3 class="panel-title">${esc(t("eval_title"))}</h3>
-        <span style="font-size:11.5px;color:var(--text-secondary)" id="autosaveStatus">Ready</span>
-      </div>
-
-      <label class="form-label">${esc(t("outcome_lbl"))}</label>
-      <div class="outcome-grid">${outBtns}</div>
-
-      <label class="form-label" style="margin-top:8px;display:block;">${esc(t("score_lbl"))}</label>
-      <div class="score-grid">${scoreBtns}</div>
-
-      ${
-        kpRows
-          ? `<div style="margin-block:12px;">
-              <label class="form-label">${esc(t("kp_title"))}</label>
-              ${kpRows}
-            </div>`
-          : ""
-      }
-
-      <div class="grid-2" style="margin-top:10px;">
-        <div class="form-group">
-          <label class="form-label">${esc(t("memo_lbl"))}</label>
-          <select class="select" id="memoFlagSel">
-            <option value="none" ${ed.memorization_flag === "none" ? "selected" : ""}>None</option>
-            <option value="suspected" ${ed.memorization_flag === "suspected" ? "selected" : ""}>Suspected Memorization</option>
-            <option value="confirmed" ${ed.memorization_flag === "confirmed" ? "selected" : ""}>Confirmed (Failed Twist)</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label class="form-label">${state.uiLang === "ar" ? "التلميحات المستخدمة" : "Hints Used"}</label>
-          <input type="number" min="0" max="10" class="input" id="hintsUsedInp" value="${ed.hints_used}" />
-        </div>
-      </div>
-
-      <details style="margin-block-end:12px;">
-        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--text-secondary);margin-bottom:8px;">
-          + Optional Dimension Ratings (Communication isolated from Technical)
-        </summary>
-        <div class="grid-2">
-          ${dimSelect("dimPractical", "Practical Understanding", ed.practical_rating)}
-          ${dimSelect("dimProblem", "Problem-Solving", ed.problem_solving_rating)}
-          ${dimSelect("dimDepth", "Depth of Knowledge", ed.depth_rating)}
-          ${dimSelect("dimComm", "Communication (Separate!)", ed.communication_rating)}
-        </div>
-      </details>
-
-      <div class="form-group">
-        <label class="form-label">${esc(t("notes_lbl"))}</label>
-        <textarea class="textarea" id="evalNotesBox" placeholder="${state.uiLang === "ar" ? "سجّل أمثلة المرشح، الأدوات التي ذكرها، أو سبب الاشتباه بالحفظ..." : "Record concrete evidence, commands mentioned, or failed twist details..."}">${esc(ed.notes)}</textarea>
-      </div>
-
-      <button class="btn btn-primary" style="width:100%;padding-block:11px;" id="submitEvalBtn">
-        ✓ ${esc(t("btn_save_eval"))}
-      </button>
-    </div>
-  `;
+  const s = ed.score || 3;
+  const outcome =
+    s >= 6 ? "EXCEPTIONAL" : s === 5 ? "STRONG" : s === 4 ? "CORRECT" : s === 3 ? "PARTIAL" : "INCORRECT";
+  const memo = ed.twist_asked && ed.twist_passed === false ? "confirmed" : "none";
+  return { outcome, score: s, memo };
 }
 
 function syncDraftFromDom() {
@@ -1043,14 +649,10 @@ function syncDraftFromDom() {
   };
   const twistChk = document.getElementById("twistAskedChk");
   const twistSel = document.getElementById("twistPassedSel");
-  const memoSel = document.getElementById("memoFlagSel");
-  const hintsInp = document.getElementById("hintsUsedInp");
   const notesBox = document.getElementById("evalNotesBox");
 
   if (twistChk) ed.twist_asked = twistChk.checked;
   if (twistSel) ed.twist_passed = twistSel.value !== "" ? twistSel.value === "true" : null;
-  if (memoSel) ed.memorization_flag = memoSel.value;
-  if (hintsInp) ed.hints_used = Number(hintsInp.value || 0);
   if (notesBox) ed.notes = notesBox.value;
   if (document.getElementById("dimPractical")) ed.practical_rating = readOptInt("dimPractical");
   if (document.getElementById("dimProblem")) ed.problem_solving_rating = readOptInt("dimProblem");
@@ -1058,34 +660,523 @@ function syncDraftFromDom() {
   if (document.getElementById("dimComm")) ed.communication_rating = readOptInt("dimComm");
 }
 
-function bindEvaluationHandlers() {
+function paintFocusCockpit() {
+  const d = state.sessionDetail;
+  const s = d.session;
+  const ar = isArUi();
+  const box = document.getElementById("viewContainer");
+  const curSq = d.questions[state.activeSqIndex] || null;
+  initEvalDraftForQuestion(curSq);
+
+  // Count asked questions per topic for clean "Spring 2/4" progress rail
+  const askedCountByTopic = {};
+  d.questions.forEach((q) => {
+    askedCountByTopic[q.topic_slug] = (askedCountByTopic[q.topic_slug] || 0) + 1;
+  });
+
+  const topicsRail = d.topics
+    .map((tp) => {
+      const cnt = askedCountByTopic[tp.topic_slug] || 0;
+      const isCur = tp.topic_slug === d.current_topic_slug;
+      const isDone = tp.status === "closed";
+      return `
+        <button class="rail-topic-btn ${isCur ? "current" : ""} ${isDone ? "done" : ""}"
+                onclick="switchTopicCursor('${esc(tp.topic_slug)}')">
+          <span style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <span class="rail-dot"></span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ar ? tp.name_ar : tp.name_en)}</span>
+          </span>
+          <span class="ltr-num" style="font-size:11.5px;color:var(--text-muted);">${cnt} · L${tp.ceiling_level || tp.current_level}</span>
+        </button>`;
+    })
+    .join("");
+
+  const qHistoryChips = d.questions
+    .map(
+      (q, idx) => `
+      <button class="btn btn-sm ${idx === state.activeSqIndex ? "btn-primary" : "btn-ghost"}"
+              onclick="selectSessionQuestion(${idx})" title="${esc(q.question.id)}">
+        Q${idx + 1} ${q.evaluation ? (q.evaluation.outcome === "NO_ANSWER" ? "⏭" : `· ${q.evaluation.score}`) : "•"}
+      </button>`
+    )
+    .join("");
+
+  const closeBanner =
+    d.adaptive && d.adaptive.should_close_topic
+      ? `<div class="alert-banner" style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <span>⚠ ${esc(ar ? d.adaptive.close_reason_ar : d.adaptive.close_reason_en)}</span>
+          <button class="btn btn-sm" onclick="closeCurrentTopic('${esc(d.current_topic_slug)}')">${ar ? "إغلاق الموضوع" : "Close Topic"}</button>
+        </div>`
+      : "";
+
+  box.innerHTML = `
+    <!-- Clean Single-Line Focus Header -->
+    <div class="focus-header">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <strong style="font-size:16.5px;">${esc(s.candidate_name)}</strong>
+        <span class="badge badge-level">${esc(s.target_role.toUpperCase())}</span>
+        <span class="timer-chip" id="liveTimerChip">${fmtClock(s.elapsed_sec)} / ${s.time_budget_min}:00</span>
+        ${
+          d.live_scores.technical_overall !== null
+            ? `<span class="badge badge-reviewed ltr-num">${d.live_scores.technical_overall.toFixed(2)} / 6</span>`
+            : ""
+        }
+      </div>
+
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-sm" onclick="openCandidateSeparateWindow()" title="${ar ? "فتح نافذة منفصلة آمنة لمشاركة الشاشة مع المرشح" : "Open isolated separate window for screen-sharing"}">
+          🖥 ${ar ? "مشاركة للمرشح" : "Share Window"}
+        </button>
+
+        <div class="menu-wrap">
+          <button class="btn btn-sm" onclick="toggleMenu('cockpitOverflowMenu', event)" aria-label="More Tools">⋯</button>
+          <div class="dropdown-panel hidden" id="cockpitOverflowMenu">
+            <button class="dropdown-item" onclick="closeAllMenus(); openManualPickerModal()">❖ ${ar ? "اختيار سؤال يدوي من المكتبة" : "Pick Question From Library"}</button>
+            <button class="dropdown-item" onclick="closeAllMenus(); openAdhocModal()">+ ${ar ? "سؤال فوري مخصص" : "Add Ad-Hoc Question"}</button>
+            <div class="dropdown-sep"></div>
+            <button class="dropdown-item" onclick="closeAllMenus(); openDomainAssessmentModal()">🏢 ${ar ? "تقييم مجال العمل (6 مراحل)" : "Business Domain (6 Stages)"}</button>
+            <button class="dropdown-item" onclick="closeAllMenus(); openSysDesignModal()">🏗 ${ar ? "مقياس تصميم الأنظمة والقيادة" : "System Design & Leadership"}</button>
+            <div class="dropdown-sep"></div>
+            <button class="dropdown-item" onclick="closeAllMenus(); toggleCompactMode()">
+              ${state.compactMode ? (ar ? "⤢ الوضع الكامل" : "⤢ Exit Compact Mode") : (ar ? "⤡ الوضع المضغوط (شاشة واحدة)" : "⤡ Compact Side-Window Mode")}
+            </button>
+          </div>
+        </div>
+
+        <button class="btn btn-sm btn-success" onclick="openWrapupModal()">✓ ${ar ? "إنهاء" : "Finish"}</button>
+      </div>
+    </div>
+
+    ${closeBanner}
+
+    <!-- Option A: 3-Column Focus Grid -->
+    <div class="focus-grid ${state.compactMode ? "compact-mode" : ""}">
+      <!-- LEFT RAIL: Topics & Question History -->
+      <aside class="focus-topics-rail">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);padding:4px 8px 6px;">
+          ${ar ? "خطة المواضيع" : "Topics"}
+        </div>
+        ${topicsRail}
+        <div class="nav-divider"></div>
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);padding:2px 8px 6px;">
+          ${ar ? "الأسئلة المطروحة" : "Asked"} (${d.questions.length})
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:5px;padding:0 4px;">${qHistoryChips}</div>
+      </aside>
+
+      <!-- CENTER: One Focused Question + Probes + Easier / Suggested / Harder -->
+      <div>
+        ${curSq ? renderFocusQuestionCard(curSq, d.adaptive) : renderEmptyQuestionCard()}
+      </div>
+
+      <!-- RIGHT DOCK: Unified Score 1-6 + Flags + Key Points + Note + Save & Next -->
+      <aside class="focus-score-dock">
+        ${curSq ? renderUnifiedScoreDock(curSq, d.adaptive) : ""}
+      </aside>
+    </div>
+  `;
+
+  bindFocusScoreHandlers();
+}
+
+function renderEmptyQuestionCard() {
+  const ar = isArUi();
+  return `
+    <div class="panel" style="padding:36px;text-align:center;">
+      <h3>${ar ? "اختر سؤالاً للبدء" : "Pick an opening question to begin"}</h3>
+      <button class="btn btn-primary" onclick="openManualPickerModal()">${ar ? "اختيار من المكتبة" : "Pick From Library"}</button>
+    </div>`;
+}
+
+function getInteractionPlaybook(qType, ar) {
+  const cueEn = {
+    troubleshooting: "Ask for hypotheses first, then which exact command, log, or metric proves each before jumping to fixes.",
+    "code-reading": "Let them trace the snippet line-by-line out loud; stay quiet when they pause.",
+    "trade-off": "Challenge their first pick by changing one scale or consistency constraint.",
+    "failure-mode": "Trace the blast radius step-by-step when the dependency hangs or crashes.",
+    "staged-incident": "Do NOT reveal the next clue early! Log what they ask for before revealing.",
+    "teach-back": "Act like a curious junior asking 'Wait, why?' to test deep mental models.",
+    experience: "Listen for 'I' vs 'We' — ask which exact component or bug THEY personally owned.",
+    scenario: "Keep them grounded in this exact scenario instead of textbook definitions.",
+  };
+  const cueAr = {
+    troubleshooting: "اطلب الفرضيات أولاً ثم الأمر أو السجل الذي يثبت كل فرضية قبل الحل.",
+    "code-reading": "دعه يتتبع الكود سطراً بسطر بصوت عالٍ وراقب اكتشافه للخلل.",
+    "trade-off": "تحدّ اختياره بتغيير قيد واحد في الحمل أو الاتساق.",
+    "failure-mode": "تتبع نطاق الأثر خطوة بخطوة عند توقف الخدمة التابعة.",
+    "staged-incident": "لا تكشف الدليل التالي مبكراً! سجّل استنتاجه أولاً.",
+    "teach-back": "اسأل 'لماذا؟' كأنك مطور مبتدئ لفحص عمق الفهم.",
+    experience: "انتبه لـ 'أنا' مقابل 'نحن' واسأل عما كتبه وأصلحه بنفسه.",
+    scenario: "اربط الإجابة بالسيناريو المطروح لا بالتعريفات النظرية.",
+  };
+  if (ar) {
+    return [
+      { title: "1. اطرح واصمت 5–10 ثوانٍ", body: cueAr[qType] || cueAr.scenario },
+      { title: "2. اسأل 'لماذا؟' (الآلية)", body: "إذا ذكر مصطلحاً، اطلب شرح ما يحدث داخلياً خطوة بخطوة." },
+      { title: "3. وجّه بتلميح عند التعثر", body: "إذا توقف >30 ثانية أعطه التلميح #1 واضغط (+1 تلميح)." },
+      { title: "4. الـ Twist والتحقق", body: "اطرح سؤال Twist ثم: 'ما الأداة أو المقياس الذي يثبت ذلك في الإنتاج؟'" },
+    ];
+  }
+  return [
+    { title: "1. Ask & Pause (5–10s)", body: cueEn[qType] || cueEn.scenario },
+    { title: "2. Probe WHY", body: "If they drop a buzzword, ask them to walk through the internal mechanism." },
+    { title: "3. Nudge if Stuck", body: "If stalled >30s, give Hint #1 and click (+1 Hint). Never read the Answer Key." },
+    { title: "4. Twist & Verify", body: "Deliver the Twist, then ask: 'What command, log, or metric proves this in prod?'" },
+  ];
+}
+
+function renderFocusQuestionCard(sq, adaptive) {
+  const q = sq.question;
+  const ar = isArUi();
+  const showEn = state.langMode === "both" || state.langMode === "en";
+  const showAr = state.langMode === "both" || state.langMode === "ar";
+  const singleCol = !(showEn && showAr);
+
+  const easierId = q.links?.easier?.[0] || null;
+  const harderId = q.links?.harder?.[0] || null;
+  const topSug = adaptive?.suggestions?.[0] || null;
+
+  // Staged Incident Progressive Clues
+  let stagedHtml = "";
+  if (q.scenario_steps && q.scenario_steps.length > 0) {
+    const revealed = Math.max(1, sq.revealed_steps || 1);
+    const stepsCards = q.scenario_steps
+      .slice(0, revealed)
+      .map((st, idx) => {
+        const noteVal = (sq.step_notes && sq.step_notes[idx]) || "";
+        return `
+          <div class="lang-box" style="margin-bottom:8px;border-inline-start:3px solid var(--rose);">
+            <strong>${esc(ar ? st.title_ar : st.title_en)}</strong>
+            <p style="margin:5px 0;">${formatCodeInline(ar ? st.clue_ar : st.clue_en)}</p>
+            ${st.expected_inquiry_en ? `<div style="font-size:12px;color:var(--emerald)">Look for: ${esc(st.expected_inquiry_en)}</div>` : ""}
+            <input class="input incident-step-note" data-step-idx="${idx}" placeholder="${ar ? "ما الذي طلبه المرشح واستنتجه؟" : "Log candidate's inquiry & conclusion..."}" value="${esc(noteVal)}" style="margin-top:6px;" />
+          </div>`;
+      })
+      .join("");
+
+    stagedHtml = `
+      <div class="twist-box" style="background:var(--rose-soft);border-color:rgba(244,63,94,0.35);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+          <strong>🚨 ${ar ? "أدلة الحادثة المتدرجة" : "Staged Incident Clues"} (${revealed}/${q.scenario_steps.length})</strong>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-sm" onclick="saveIncidentSteps('${esc(sq.session_question_id)}', ${revealed})">Save Notes</button>
+            ${
+              revealed < q.scenario_steps.length
+                ? `<button class="btn btn-sm btn-primary" onclick="saveIncidentSteps('${esc(sq.session_question_id)}', ${revealed + 1})">Reveal Clue ${revealed + 1}</button>`
+                : ""
+            }
+          </div>
+        </div>
+        ${stepsCards}
+      </div>`;
+  }
+
+  // Twist Probe
+  const twistHas = q.twist_probe && (q.twist_probe.en || q.twist_probe.ar);
+  const twistHtml = twistHas
+    ? `
+      <div class="twist-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <strong>⚡ ${ar ? "سؤال الالتفاف (What If / Twist)" : "What If (Twist Probe)"}</strong>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <label style="font-size:12px;cursor:pointer;">
+              <input type="checkbox" id="twistAskedChk" ${state.evalDraft.twist_asked ? "checked" : ""} />
+              ${ar ? "طُرح" : "Asked"}
+            </label>
+            <select class="select" id="twistPassedSel" style="width:auto;padding:3px 8px;font-size:12px;">
+              <option value="" ${state.evalDraft.twist_passed === null ? "selected" : ""}>— ${ar ? "النتيجة" : "Result"} —</option>
+              <option value="true" ${state.evalDraft.twist_passed === true ? "selected" : ""}>✓ ${ar ? "اجتاز" : "Adapted"}</option>
+              <option value="false" ${state.evalDraft.twist_passed === false ? "selected" : ""}>✕ ${ar ? "فشل (حفظ)" : "Broke"}</option>
+            </select>
+          </div>
+        </div>
+        ${showEn && q.twist_probe.en ? `<p lang="en" dir="ltr" style="margin:6px 0 2px;font-size:13.8px;">${formatCodeInline(q.twist_probe.en)}</p>` : ""}
+        ${showAr && q.twist_probe.ar ? `<p lang="ar" dir="rtl" style="margin:2px 0 0;font-size:14.2px;">${formatCodeInline(q.twist_probe.ar)}</p>` : ""}
+      </div>`
+    : "";
+
+  const kpAnswerList = (q.knowledge_points || [])
+    .map((k) => `<li><code dir="ltr">${esc(k.id)}</code> — ${formatCodeInline(k.text)}</li>`)
+    .join("");
+  const criteriaList = (q.evaluation_criteria || []).map((c) => `<li>${formatCodeInline(c)}</li>`).join("");
+  const strongList = (q.strong_indicators || []).map((x) => `<li>${formatCodeInline(x)}</li>`).join("");
+  const weakList = (q.weak_indicators || [])
+    .concat((q.misconceptions || []).map((m) => `Misconception: ${m}`))
+    .map((x) => `<li>${formatCodeInline(x)}</li>`)
+    .join("");
+
+  const rawHintsEn = q.hints?.en || [];
+  const rawHintsAr = q.hints?.ar || [];
+  const activeHints = ar ? (rawHintsAr.length ? rawHintsAr : rawHintsEn) : rawHintsEn.length ? rawHintsEn : rawHintsAr;
+  const hintsRowsHtml = activeHints
+    .map(
+      (h, idx) => `
+      <div class="hint-row">
+        <div><strong>#${idx + 1}:</strong> ${formatCodeInline(h)}</div>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="recordHintUsed()">${ar ? "+1 تلميح" : "+1 Hint"}</button>
+      </div>`
+    )
+    .join("");
+
+  const playbookHtml = getInteractionPlaybook(q.type, ar)
+    .map((s) => `<div class="playbook-step"><strong>${esc(s.title)}</strong><div>${esc(s.body)}</div></div>`)
+    .join("");
+
+  return `
+    <div class="panel">
+      <div class="panel-header" style="margin-bottom:12px;padding-bottom:10px;">
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+          <code dir="ltr" style="font-weight:800;">${esc(q.id)}</code>
+          <span class="badge badge-level">L${q.level}</span>
+          <span class="badge badge-topic">${esc(q.topic)} / ${esc(q.subtopic)}</span>
+          <span class="badge badge-draft">${esc(q.type)}</span>
+        </div>
+        <span style="font-size:11.5px;color:var(--text-muted)">
+          ${ar ? "سؤال" : "Q"}${state.activeSqIndex + 1} · ${esc(sq.origin)}
+        </span>
+      </div>
+
+      <!-- Focused Question Prompt -->
+      <div class="bilingual-grid ${singleCol ? "single-col" : ""}">
+        ${
+          showEn
+            ? `<div class="lang-box" lang="en" dir="ltr">
+                <span class="lang-tag">English</span>
+                <p class="question-main-text">${formatCodeInline(q.en.question)}</p>
+              </div>`
+            : ""
+        }
+        ${
+          showAr
+            ? `<div class="lang-box" lang="ar" dir="rtl">
+                <span class="lang-tag">العربية</span>
+                <p class="question-main-text">${formatCodeInline(q.ar.question)}</p>
+              </div>`
+            : ""
+        }
+      </div>
+
+      <!-- Compact Probe Chips -->
+      <div class="ladder-steps">
+        <span class="ladder-chip">Probes:</span>
+        <span class="ladder-chip">Why (Mechanism)</span>
+        <span class="ladder-chip" style="border-color:var(--amber);color:var(--amber)">What if (Twist)</span>
+        <span class="ladder-chip">How to verify</span>
+        <span class="ladder-chip">When NOT to use</span>
+      </div>
+
+      ${stagedHtml}
+      ${twistHtml}
+
+      <!-- Clean 2-Tab Interviewer Cheat Sheet -->
+      <div class="cheat-tabs" role="tablist">
+        <button type="button" class="cheat-tab ${state.cheatTab === "answer" ? "active" : ""}" onclick="setCheatTab('answer')">
+          ✅ ${ar ? "مفتاح الإجابة الصحيحة والمؤشرات" : "Answer Key & Indicators"}
+        </button>
+        <button type="button" class="cheat-tab ${state.cheatTab === "hints" ? "active" : ""}" onclick="setCheatTab('hints')">
+          💡 ${ar ? `التلميحات وكيف تتفاعل (${activeHints.length})` : `Hints & Playbook (${activeHints.length})`}
+        </button>
+      </div>
+
+      ${
+        state.cheatTab === "answer"
+          ? `
+          <div class="answer-key-box">
+            <strong style="color:var(--emerald)">✅ ${ar ? "الإجابة الصحيحة المتوقعة وإجابة Twist (للمحاور فقط)" : "Expected Correct Answer & Twist Key (Interviewer Only)"}</strong>
+            ${kpAnswerList ? `<ul style="margin:6px 0 8px;padding-inline-start:18px;font-size:13px;">${kpAnswerList}</ul>` : ""}
+            ${criteriaList ? `<div style="font-size:12.2px;font-weight:700;color:var(--amber);">${ar ? "إجابة الـ Twist:" : "Expected Twist Answer:"}</div><ul style="margin:3px 0 0;padding-inline-start:18px;font-size:13px;">${criteriaList}</ul>` : ""}
+          </div>
+          <div class="grid-2">
+            <div class="lang-box" style="border-inline-start:3px solid var(--emerald);">
+              <strong style="color:var(--emerald)">✓ ${esc(t("strong_title"))}</strong>
+              <ul style="margin:6px 0 0;padding-inline-start:18px;font-size:12.8px;">${strongList}</ul>
+            </div>
+            <div class="lang-box" style="border-inline-start:3px solid var(--rose);">
+              <strong style="color:var(--rose)">⚑ ${esc(t("weak_title"))}</strong>
+              <ul style="margin:6px 0 0;padding-inline-start:18px;font-size:12.8px;">${weakList}</ul>
+            </div>
+          </div>`
+          : `
+          <div class="playbook-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <strong style="color:var(--accent)">💡 ${ar ? "تلميحات توجيه المرشح" : "Coaching Hints"}</strong>
+              <span class="badge badge-topic">${ar ? `مستخدمة: ${state.evalDraft.hints_used}` : `Used: ${state.evalDraft.hints_used}`}</span>
+            </div>
+            ${hintsRowsHtml}
+            <div class="playbook-steps">${playbookHtml}</div>
+          </div>`
+      }
+
+      <!-- Bottom Branching Bar: [Easier]  [Guided Suggestion]  [Harder] -->
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid var(--border-subtle);">
+        <button class="btn btn-sm" ${easierId ? `onclick="askQuestionById('${esc(easierId)}','manual')"` : "disabled style='opacity:0.45;cursor:not-allowed;'"}>
+          ← ${ar ? "أبسط" : "Easier"} ${easierId ? `(${esc(easierId)})` : ""}
+        </button>
+
+        ${
+          topSug
+            ? `<button class="btn btn-sm btn-ghost" style="border-color:var(--emerald);color:var(--emerald);" onclick="askQuestionById('${esc(topSug.question_id)}','suggested')" title="${esc(ar ? topSug.reason_ar : topSug.reason_en)}">
+                ⚡ ${ar ? "المقترح التالي:" : "Suggested:"} ${esc(topSug.question_id)} (L${topSug.level})
+              </button>`
+            : ""
+        }
+
+        <button class="btn btn-sm" ${harderId ? `onclick="askQuestionById('${esc(harderId)}','manual')"` : "disabled style='opacity:0.45;cursor:not-allowed;'"}>
+          ${ar ? "أصعب" : "Harder"} ${harderId ? `(${esc(harderId)})` : ""} →
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function renderUnifiedScoreDock(sq, adaptive) {
+  const q = sq.question;
+  const ed = state.evalDraft;
+  const ar = isArUi();
+  const topSug = adaptive?.suggestions?.[0] || null;
+
+  const scorePills = [1, 2, 3, 4, 5, 6]
+    .map((n) => {
+      const tone = n <= 2 ? "s-low" : n === 3 ? "s-mid" : n === 4 ? "s-good" : "s-high";
+      const isSel = !ed.is_skipped && ed.score === n;
+      return `<button type="button" class="score-pill ${tone} ${isSel ? "selected" : ""}" data-score="${n}" title="${esc(window.SCORE_LABELS[uiLang()][n])}">${n}</button>`;
+    })
+    .join("");
+
+  const activeScoreCaption = ed.is_skipped
+    ? ar ? "تم تخطي السؤال (لا يُحتسب في المعدل)" : "Skipped / Not Demonstrated (excluded from mean)"
+    : ed.score
+      ? window.SCORE_LABELS[uiLang()][ed.score]
+      : ar ? "اختر درجة من 1 إلى 6 (أو تخطّ)" : "Select a score 1–6 (none preselected)";
+
+  const kpRows = (q.knowledge_points || [])
+    .map((k) => {
+      const cur = (ed.kp_results.find((x) => x.kp_code === k.id) || { status: null }).status;
+      return `
+        <div class="kp-row">
+          <span style="font-size:12.2px;line-height:1.35;">${esc(k.text)}</span>
+          <div class="kp-toggles">
+            <button type="button" class="kp-btn ${cur === "hit" ? "active-hit" : ""}" data-kp="${esc(k.id)}" data-st="hit" title="Hit">✓</button>
+            <button type="button" class="kp-btn ${cur === "partial" ? "active-partial" : ""}" data-kp="${esc(k.id)}" data-st="partial" title="Partial">~</button>
+            <button type="button" class="kp-btn ${cur === "missed" ? "active-missed" : ""}" data-kp="${esc(k.id)}" data-st="missed" title="Missed">✗</button>
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  const dimSelect = (id, label, val) => `
+    <div class="form-group" style="margin-bottom:7px;">
+      <label class="form-label">${esc(label)}</label>
+      <select class="select" id="${id}" style="padding:5px 7px;font-size:12px;">
+        <option value="">—</option>
+        ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${val === n ? "selected" : ""}>${esc(window.SCORE_LABELS[uiLang()][n])}</option>`).join("")}
+      </select>
+    </div>`;
+
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+      <strong style="font-size:14.5px;">${ar ? "التقييم (1–6)" : "Score (1–6)"}</strong>
+      <span style="font-size:11.5px;color:var(--text-muted)" id="autosaveStatus">${sq.evaluation ? (ar ? "محفوظ ✓" : "Saved ✓") : (ar ? "لم يُقيّم بعد" : "Unrated")}</span>
+    </div>
+
+    <!-- Single Unified 1-6 Score Bar (Zero Preselection!) -->
+    <div class="score-bar-6">${scorePills}</div>
+    <div style="font-size:12px;color:var(--text-secondary);text-align:center;margin-bottom:8px;">${esc(activeScoreCaption)}</div>
+
+    <!-- Two Clean Flags instead of contradictory 7-outcome grid -->
+    <div class="flag-row">
+      <button type="button" class="flag-btn ${ed.is_memorized ? "active-memo" : ""}" id="flagMemoBtn">
+        ⚑ ${ar ? "حفظ نظري (Memorized)" : "Memorized"}
+      </button>
+      <button type="button" class="flag-btn ${ed.is_skipped ? "active-skip" : ""}" id="flagSkipBtn">
+        ⏭ ${ar ? "تخطي (Skip)" : "Skip / No Answer"}
+      </button>
+    </div>
+
+    ${
+      kpRows
+        ? `<div style="margin-bottom:10px;">
+            <div style="font-size:11.5px;font-weight:700;color:var(--text-secondary);margin-bottom:4px;">
+              ${ar ? "نقاط المعرفة (✓ أصاب · ~ جزئي · ✗ فاته)" : "Key Points (✓ Hit · ~ Partial · ✗ Missed)"}
+            </div>
+            ${kpRows}
+          </div>`
+        : ""
+    }
+
+    <div class="form-group" style="margin-bottom:10px;">
+      <label class="form-label">${ar ? "ملاحظات وأدلة المحاور" : "Evidence Note (Autosaved)"}</label>
+      <textarea class="textarea" id="evalNotesBox" style="min-height:68px;" placeholder="${ar ? "سجّل ما قاله المرشح والأدوات التي ذكرها..." : "Concrete examples, tools named, or where the twist broke..."}">${esc(ed.notes)}</textarea>
+    </div>
+
+    <details style="margin-bottom:12px;">
+      <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--text-secondary);">
+        + ${ar ? "أبعاد اختيارية (التواصل منفصل تماماً)" : "Optional Ratings (Communication isolated)"}
+      </summary>
+      <div class="grid-2" style="margin-top:8px;">
+        ${dimSelect("dimPractical", ar ? "الفهم العملي" : "Practical", ed.practical_rating)}
+        ${dimSelect("dimProblem", ar ? "حل المشكلات" : "Problem-Solving", ed.problem_solving_rating)}
+        ${dimSelect("dimDepth", ar ? "العمق" : "Depth", ed.depth_rating)}
+        ${dimSelect("dimComm", ar ? "التواصل (منفصل)" : "Comm. (Separate)", ed.communication_rating)}
+      </div>
+    </details>
+
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      <button class="btn btn-primary" style="width:100%;padding-block:10px;" id="saveAndNextBtn">
+        ${topSug ? (ar ? `حفظ والانتقال لـ ${topSug.question_id} ↵` : `Save & Next (${topSug.question_id}) ↵`) : (ar ? "حفظ التقييم ✓" : "Save Evaluation ✓")}
+      </button>
+      <button class="btn btn-sm btn-ghost" style="width:100%;" id="saveOnlyBtn">
+        ${ar ? "حفظ فقط (البقاء هنا)" : "Save Only (Stay on Question)"}
+      </button>
+    </div>
+
+    ${
+      topSug
+        ? `<div style="font-size:11.5px;color:var(--emerald);margin-top:8px;line-height:1.4;">
+            ↳ ${esc(ar ? topSug.reason_ar : topSug.reason_en)}
+          </div>`
+        : ""
+    }
+  `;
+}
+
+function bindFocusScoreHandlers() {
   if (!state.evalDraft) return;
 
-  document.querySelectorAll(".outcome-btn").forEach((btn) => {
+  document.querySelectorAll(".score-pill").forEach((btn) => {
     btn.addEventListener("click", () => {
       syncDraftFromDom();
-      state.evalDraft.outcome = btn.getAttribute("data-outcome");
-      if (state.evalDraft.outcome === "MEMORIZED") {
-        state.evalDraft.score = 2;
-        state.evalDraft.memorization_flag = "suspected";
-      } else if (state.evalDraft.outcome === "EXCEPTIONAL") {
-        state.evalDraft.score = 6;
-      } else if (state.evalDraft.outcome === "STRONG" && state.evalDraft.score < 5) {
-        state.evalDraft.score = 5;
-      } else if (state.evalDraft.outcome === "INCORRECT") {
-        state.evalDraft.score = 1;
-      }
-      paintCockpit();
+      state.evalDraft.is_skipped = false;
+      state.evalDraft.score = Number(btn.getAttribute("data-score"));
+      paintFocusCockpit();
     });
   });
 
-  document.querySelectorAll(".score-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
+  const memoBtn = document.getElementById("flagMemoBtn");
+  if (memoBtn) {
+    memoBtn.addEventListener("click", () => {
       syncDraftFromDom();
-      state.evalDraft.score = Number(btn.getAttribute("data-score"));
-      paintCockpit();
+      state.evalDraft.is_memorized = !state.evalDraft.is_memorized;
+      if (state.evalDraft.is_memorized) {
+        state.evalDraft.is_skipped = false;
+        if (!state.evalDraft.score) state.evalDraft.score = 2;
+      }
+      paintFocusCockpit();
     });
-  });
+  }
+
+  const skipBtn = document.getElementById("flagSkipBtn");
+  if (skipBtn) {
+    skipBtn.addEventListener("click", () => {
+      syncDraftFromDom();
+      state.evalDraft.is_skipped = !state.evalDraft.is_skipped;
+      if (state.evalDraft.is_skipped) {
+        state.evalDraft.is_memorized = false;
+        state.evalDraft.score = null;
+      }
+      paintFocusCockpit();
+    });
+  }
 
   document.querySelectorAll(".kp-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1093,8 +1184,11 @@ function bindEvaluationHandlers() {
       const code = btn.getAttribute("data-kp");
       const st = btn.getAttribute("data-st");
       const item = state.evalDraft.kp_results.find((x) => x.kp_code === code);
-      if (item) item.status = st;
-      paintCockpit();
+      if (item) {
+        // Clicking the active state again clears it back to unticked
+        item.status = item.status === st ? null : st;
+      }
+      paintFocusCockpit();
     });
   });
 
@@ -1113,63 +1207,93 @@ function bindEvaluationHandlers() {
             }),
           });
           const st = document.getElementById("autosaveStatus");
-          if (st) st.textContent = "Autosaved ✓";
+          if (st) st.textContent = isArUi() ? "حُفظ تلقائياً ✓" : "Autosaved ✓";
         } catch (_) {}
       }, 650);
     });
   }
 
-  const submitBtn = document.getElementById("submitEvalBtn");
-  if (submitBtn) {
-    submitBtn.addEventListener("click", submitCurrentEvaluation);
-  }
+  const saveNextBtn = document.getElementById("saveAndNextBtn");
+  if (saveNextBtn) saveNextBtn.addEventListener("click", () => submitEvaluation(true));
+
+  const saveOnlyBtn = document.getElementById("saveOnlyBtn");
+  if (saveOnlyBtn) saveOnlyBtn.addEventListener("click", () => submitEvaluation(false));
 }
 
-async function submitCurrentEvaluation() {
+async function submitEvaluation(advanceToNext) {
   if (!state.evalDraft || !state.sessionDetail) return;
+  syncDraftFromDom();
   const ed = state.evalDraft;
-  const readOptInt = (id) => {
-    const el = document.getElementById(id);
-    return el && el.value ? Number(el.value) : null;
-  };
-  const twistChk = document.getElementById("twistAskedChk");
-  const twistSel = document.getElementById("twistPassedSel");
-  const memoSel = document.getElementById("memoFlagSel");
-  const hintsInp = document.getElementById("hintsUsedInp");
-  const notesBox = document.getElementById("evalNotesBox");
 
-  ed.twist_asked = twistChk ? twistChk.checked : false;
-  ed.twist_passed = twistSel && twistSel.value !== "" ? twistSel.value === "true" : null;
-  if (memoSel) ed.memorization_flag = memoSel.value;
-  if (ed.twist_asked && ed.twist_passed === false && ed.memorization_flag === "none") {
-    ed.memorization_flag = "confirmed";
+  if (!ed.is_skipped && !ed.score) {
+    toast(isArUi() ? "اختر درجة (1–6) أو اضغط تخطي (Skip) قبل الحفظ" : "Select a score (1–6) or click Skip before saving");
+    return;
   }
-  if (hintsInp) ed.hints_used = Number(hintsInp.value || 0);
-  if (notesBox) ed.notes = notesBox.value;
-  ed.practical_rating = readOptInt("dimPractical");
-  ed.problem_solving_rating = readOptInt("dimProblem");
-  ed.depth_rating = readOptInt("dimDepth");
-  ed.communication_rating = readOptInt("dimComm");
+
+  const derived = deriveOutcomeFromDraft(ed);
+  const kpResults = ed.kp_results.filter((x) => x.status !== null);
 
   try {
     const updated = await api(
       `/api/sessions/${state.sessionDetail.session.id}/questions/${ed.sq_id}/evaluate`,
       {
         method: "POST",
-        body: JSON.stringify(ed),
+        body: JSON.stringify({
+          outcome: derived.outcome,
+          score: derived.score,
+          practical_rating: ed.practical_rating,
+          problem_solving_rating: ed.problem_solving_rating,
+          depth_rating: ed.depth_rating,
+          communication_rating: ed.communication_rating,
+          memorization_flag: derived.memo,
+          twist_asked: ed.twist_asked,
+          twist_passed: ed.twist_passed,
+          hints_used: ed.hints_used,
+          time_spent_sec: 0,
+          notes: ed.notes,
+          kp_results: kpResults,
+        }),
       }
     );
     state.sessionDetail = updated;
-    paintCockpit();
-    toast(state.uiLang === "ar" ? "تم حفظ التقييم وتحديث الاقتراحات" : "Evaluation saved & next questions updated");
+
+    if (advanceToNext && updated.adaptive?.suggestions?.length > 0 && !updated.adaptive.should_close_topic) {
+      const nextId = updated.adaptive.suggestions[0].question_id;
+      await window.askQuestionById(nextId, "suggested");
+      toast(isArUi() ? `تم الحفظ والانتقال إلى ${nextId}` : `Saved & advanced to ${nextId}`);
+    } else {
+      paintFocusCockpit();
+      toast(isArUi() ? "تم حفظ التقييم ✓" : "Evaluation saved ✓");
+    }
   } catch (err) {
     toast(err.message);
   }
 }
 
+window.setCheatTab = function (tab) {
+  syncDraftFromDom();
+  state.cheatTab = tab;
+  paintFocusCockpit();
+};
+
+window.recordHintUsed = function () {
+  if (!state.evalDraft) return;
+  syncDraftFromDom();
+  state.evalDraft.hints_used = (state.evalDraft.hints_used || 0) + 1;
+  paintFocusCockpit();
+  toast(isArUi() ? `تم تسجيل تلميح (${state.evalDraft.hints_used})` : `Hint logged (Total: ${state.evalDraft.hints_used})`);
+};
+
+window.toggleCompactMode = function () {
+  state.compactMode = !state.compactMode;
+  paintFocusCockpit();
+};
+
 window.selectSessionQuestion = function (idx) {
   state.activeSqIndex = idx;
-  paintCockpit();
+  state.evalDraft = null;
+  paintFocusCockpit();
+  broadcastCandidateSync();
 };
 
 window.askQuestionById = async function (questionId, origin = "suggested") {
@@ -1181,8 +1305,10 @@ window.askQuestionById = async function (questionId, origin = "suggested") {
     });
     state.sessionDetail = updated;
     state.activeSqIndex = updated.questions.length - 1;
+    state.evalDraft = null;
     closeModal();
-    paintCockpit();
+    paintFocusCockpit();
+    broadcastCandidateSync();
   } catch (err) {
     toast(err.message);
   }
@@ -1194,13 +1320,11 @@ window.switchTopicCursor = async function (topicSlug) {
   const askedIds = new Set(state.sessionDetail.questions.map((q) => q.question_id));
   const topicCursor = state.sessionDetail.topics.find((t) => t.topic_slug === topicSlug);
   const targetLvl = topicCursor ? topicCursor.current_level : 2;
-  const nextQ =
-    bank.find((q) => !askedIds.has(q.id) && q.level === targetLvl) ||
-    bank.find((q) => !askedIds.has(q.id));
+  const nextQ = bank.find((q) => !askedIds.has(q.id) && q.level === targetLvl) || bank.find((q) => !askedIds.has(q.id));
   if (nextQ) {
     await window.askQuestionById(nextQ.id, "manual");
   } else {
-    toast(state.uiLang === "ar" ? "تم طرح كل أسئلة هذا الموضوع؛ يمكنك إضافة سؤال فوري" : "All bank questions in this topic were asked; add an Ad-Hoc question");
+    toast(isArUi() ? "تم طرح كل أسئلة هذا الموضوع" : "All questions in this topic were already asked");
   }
 };
 
@@ -1211,7 +1335,7 @@ window.closeCurrentTopic = async function (topicSlug) {
     body: JSON.stringify({ status: "closed" }),
   });
   state.sessionDetail = updated;
-  paintCockpit();
+  paintFocusCockpit();
 };
 
 window.saveIncidentSteps = async function (sqId, revealedSteps) {
@@ -1224,65 +1348,659 @@ window.saveIncidentSteps = async function (sqId, revealedSteps) {
     body: JSON.stringify({ revealed_steps: revealedSteps, step_notes: notes }),
   });
   state.sessionDetail = updated;
-  paintCockpit();
-  toast("Incident progress updated");
+  paintFocusCockpit();
+  broadcastCandidateSync();
+  toast("Incident clue synced to Candidate Window ✓");
 };
 
-/* Candidate Screen-Share Clean View */
-window.openCandidateScreenShare = function () {
+/* CRITICAL FIX #1: Open Candidate View in a dedicated separate browser window! */
+window.openCandidateSeparateWindow = function () {
   if (!state.sessionDetail) return;
-  const sq = state.sessionDetail.questions[state.activeSqIndex];
-  if (!sq) return;
-  state.candLang = state.qMode;
-  renderCandidateOverlayContent();
-  document.getElementById("candidateOverlay").classList.remove("hidden");
+  const sid = state.sessionDetail.session.id;
+  const url = `/candidate.html?session=${encodeURIComponent(sid)}&idx=${state.activeSqIndex}&lang=${encodeURIComponent(state.langMode)}`;
+  const win = window.open(url, "InterviewIQCandidateWindow", "width=1024,height=740,noopener=no");
+  if (!win) {
+    toast(isArUi() ? "سمح للمتصفح بالنوافذ المنبثقة أو افتح الرابط في تبويب جديد" : "Pop-up blocked — allow pop-ups to share the separate Candidate Window");
+  } else {
+    toast(isArUi() ? "تم فتح نافذة المرشح المنفصلة — شارك هذه النافذة فقط" : "Opened isolated Candidate Window — share ONLY that window!");
+  }
 };
 
-function renderCandidateOverlayContent() {
-  const sq = state.sessionDetail && state.sessionDetail.questions[state.activeSqIndex];
-  if (!sq) return;
-  const q = sq.question;
-  const showEn = state.candLang === "both" || state.candLang === "en";
-  const showAr = state.candLang === "both" || state.candLang === "ar";
-
-  let clues = "";
-  if (q.scenario_steps && q.scenario_steps.length > 0) {
-    const rev = Math.max(1, sq.revealed_steps || 1);
-    clues = q.scenario_steps
-      .slice(0, rev)
-      .map(
-        (st) => `
-        <div class="candidate-prompt-card" style="font-size:18px;">
-          <strong>${esc(showAr && !showEn ? st.title_ar : st.title_en)}</strong>
-          <p>${formatCodeInline(showAr && !showEn ? st.clue_ar : st.clue_en)}</p>
-        </div>`
-      )
-      .join("");
+/* ==========================================================================
+   4. INTERVIEWS WORKSPACE (Candidates + Click-to-History + Reports + Single Export Menu)
+   ========================================================================== */
+async function renderInterviewsWorkspace(params = {}) {
+  if (params.tab) state.interviewsTab = params.tab;
+  if (params.sessionId) {
+    state.interviewsTab = "reports";
+    state.selectedReportSessionId = params.sessionId;
   }
 
-  document.getElementById("candidateOverlayBody").innerHTML = `
-    ${
-      showEn
-        ? `<div class="candidate-prompt-card" lang="en" dir="ltr">
-            ${q.en.scenario ? `<div class="scenario-strip" style="font-size:16px;">${formatCodeInline(q.en.scenario)}</div>` : ""}
-            <div>${formatCodeInline(q.en.question)}</div>
-          </div>`
-        : ""
-    }
-    ${
-      showAr
-        ? `<div class="candidate-prompt-card" lang="ar" dir="rtl">
-            ${q.ar.scenario ? `<div class="scenario-strip" style="font-size:16px;">${formatCodeInline(q.ar.scenario)}</div>` : ""}
-            <div>${formatCodeInline(q.ar.question)}</div>
-          </div>`
-        : ""
-    }
-    ${clues}
+  const ar = isArUi();
+  const box = document.getElementById("viewContainer");
+  const [candidates, sessions] = await Promise.all([api("/api/candidates"), api("/api/sessions")]);
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+      <div class="segmented">
+        <button class="seg-btn ${state.interviewsTab === "candidates" ? "active" : ""}" onclick="switchInterviewsTab('candidates')">
+          ${ar ? `المرشحون والسجل (${candidates.length})` : `Candidates & History (${candidates.length})`}
+        </button>
+        <button class="seg-btn ${state.interviewsTab === "reports" ? "active" : ""}" onclick="switchInterviewsTab('reports')">
+          ${ar ? `تقارير الأدلة (${sessions.length})` : `Evidence Reports (${sessions.length})`}
+        </button>
+      </div>
+      <button class="btn btn-sm btn-primary" onclick="navigate('start')">▶ ${esc(t("btn_new_interview"))}</button>
+    </div>
+    <div id="interviewsBody"></div>
+  `;
+
+  if (state.interviewsTab === "candidates") {
+    await renderCandidatesMasterDetail(candidates, sessions);
+  } else {
+    await renderReportDetailPane(sessions, state.selectedReportSessionId);
+  }
+}
+
+window.switchInterviewsTab = function (tab) {
+  state.interviewsTab = tab;
+  renderInterviewsWorkspace();
+};
+
+async function renderCandidatesMasterDetail(candidates, sessions) {
+  const ar = isArUi();
+  const wrap = document.getElementById("interviewsBody");
+  if (candidates.length === 0) {
+    wrap.innerHTML = `<div class="panel"><p style="color:var(--text-secondary)">${ar ? "لا يوجد مرشحون بعد." : "No candidates recorded yet."}</p></div>`;
+    return;
+  }
+  if (!state.selectedCandidateId || !candidates.some((c) => c.id === state.selectedCandidateId)) {
+    state.selectedCandidateId = candidates[0].id;
+  }
+
+  const leftList = candidates
+    .map(
+      (c) => `
+      <button class="lib-row ${c.id === state.selectedCandidateId ? "selected" : ""}" onclick="selectCandidateInWorkspace('${esc(c.id)}')">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>${esc(c.display_name)}</strong>
+          <span class="badge badge-level">${esc(c.target_role)}</span>
+        </div>
+        <div style="font-size:12px;color:var(--text-secondary);">
+          ${c.session_count} ${ar ? "مقابلة" : "session(s)"} ${c.years_experience ? `· ${c.years_experience}y exp` : ""}
+        </div>
+      </button>`
+    )
+    .join("");
+
+  const cand = candidates.find((c) => c.id === state.selectedCandidateId);
+  const candSessions = sessions.filter((s) => s.candidate_id === cand.id);
+
+  const sessRows = candSessions
+    .map(
+      (s) => `
+      <tr>
+        <td><span class="badge badge-level">${esc(s.target_role)}</span></td>
+        <td><span class="badge ${s.status === "completed" ? "badge-reviewed" : "badge-draft"}">${esc(s.status)}</span></td>
+        <td>${s.evaluated_count} / ${s.asked_count}</td>
+        <td>${esc(s.final_recommendation || "—")}</td>
+        <td style="font-size:12px;color:var(--text-secondary)">${esc(s.started_at)}</td>
+        <td>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-sm btn-primary" onclick="resumeSession('${esc(s.id)}')">${ar ? "فتح" : "Open"}</button>
+            <button class="btn btn-sm btn-ghost" onclick="navigate('interviews', {tab:'reports', sessionId:'${esc(s.id)}'})">${ar ? "التقرير" : "Report"}</button>
+          </div>
+        </td>
+      </tr>`
+    )
+    .join("");
+
+  wrap.innerHTML = `
+    <div class="library-split">
+      <div class="library-list-pane">${leftList}</div>
+      <div class="library-detail-pane">
+        <div class="panel-header">
+          <div>
+            <h2 style="margin:0;">${esc(cand.display_name)}</h2>
+            <div style="font-size:12.5px;color:var(--text-secondary);margin-top:3px;">
+              Target: <strong>${esc(cand.target_role.toUpperCase())}</strong> ${cand.years_experience ? `· ${cand.years_experience} years experience` : ""} · Added ${esc(cand.created_at)}
+            </div>
+          </div>
+          <!-- Delete safely tucked inside overflow ⋯ menu! -->
+          <div class="menu-wrap">
+            <button class="btn btn-sm" onclick="toggleMenu('candActionMenu', event)">⋯</button>
+            <div class="dropdown-panel hidden" id="candActionMenu">
+              <button class="dropdown-item" onclick="closeAllMenus(); navigate('start')">▶ ${ar ? "بدء مقابلة جديدة لهذا المرشح" : "Start New Session"}</button>
+              <div class="dropdown-sep"></div>
+              <button class="dropdown-item danger" onclick="closeAllMenus(); confirmDeleteCandidate('${esc(cand.id)}', '${esc(cand.display_name)}')">
+                🗑 ${ar ? "حذف المرشح وجميع بياناته" : "Delete Candidate & All Data"}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <h3 style="margin:0 0 10px;font-size:14.5px;">${ar ? "سجل المقابلات" : "Interview Sessions History"}</h3>
+        ${
+          candSessions.length === 0
+            ? `<p style="color:var(--text-secondary)">${ar ? "لا توجد جلسات مسجلة لهذا المرشح بعد." : "No interview sessions recorded for this candidate yet."}</p>`
+            : `<div class="table-scroll">
+                <table class="data-table">
+                  <thead><tr><th>Role</th><th>Status</th><th>Scored</th><th>Decision</th><th>Date</th><th></th></tr></thead>
+                  <tbody>${sessRows}</tbody>
+                </table>
+              </div>`
+        }
+      </div>
+    </div>
   `;
 }
 
+window.selectCandidateInWorkspace = function (id) {
+  state.selectedCandidateId = id;
+  renderInterviewsWorkspace();
+};
+
+window.confirmDeleteCandidate = function (id, name) {
+  const ar = isArUi();
+  openModal(
+    ar ? "تأكيد حذف بيانات المرشح" : "Confirm Candidate Deletion",
+    `
+    <p>${ar ? `هل أنت متأكد من حذف <strong>${esc(name)}</strong> وجميع جلساته وتقاريره نهائياً؟` : `Permanently delete <strong>${esc(name)}</strong> and all associated interview sessions and reports?`}</p>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:18px;">
+      <button class="btn" onclick="closeModal()">${ar ? "إلغاء" : "Cancel"}</button>
+      <button class="btn btn-danger" id="confirmDelCandBtn">${ar ? "نعم، احذف نهائياً" : "Delete Permanently"}</button>
+    </div>
+    `
+  );
+  document.getElementById("confirmDelCandBtn").addEventListener("click", async () => {
+    await api(`/api/candidates/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (state.activeSessionId && state.sessionDetail?.session?.candidate_id === id) {
+      state.activeSessionId = null;
+      state.isLiveRunning = false;
+      localStorage.removeItem("iq_active_session");
+      applyLocaleAndTheme();
+    }
+    state.selectedCandidateId = null;
+    closeModal();
+    toast(ar ? "تم حذف بيانات المرشح نهائياً ✓" : "Candidate and all data deleted ✓");
+    renderInterviewsWorkspace();
+  });
+};
+
+async function renderReportDetailPane(sessions, selectedId) {
+  const ar = isArUi();
+  const wrap = document.getElementById("interviewsBody");
+  if (sessions.length === 0) {
+    wrap.innerHTML = `<div class="panel"><p style="color:var(--text-secondary)">${ar ? "ابدأ مقابلة أولاً لإنشاء تقرير." : "Start an interview to build an evidence report."}</p></div>`;
+    return;
+  }
+
+  const targetId = selectedId || state.activeSessionId || sessions[0].id;
+  state.selectedReportSessionId = targetId;
+  const rep = await api(`/api/sessions/${targetId}/report`);
+  const sc = rep.scores;
+
+  const sessionOpts = sessions
+    .map(
+      (s) =>
+        `<option value="${esc(s.id)}" ${s.id === targetId ? "selected" : ""}>
+          ${esc(s.candidate_name)} — ${esc(s.target_role.toUpperCase())} (${s.evaluated_count} scored)
+        </option>`
+    )
+    .join("");
+
+  // Empty state instead of empty dashes when 0 answers have been scored!
+  if (rep.answers.length === 0) {
+    wrap.innerHTML = `
+      <div class="panel">
+        <div class="panel-header">
+          <select class="select" id="repSessionSel" style="width:auto;min-width:280px;">${sessionOpts}</select>
+          <button class="btn btn-sm btn-primary" onclick="resumeSession('${esc(targetId)}')">▶ ${ar ? "العودة للمقابلة وتقييم الإجابات" : "Open Cockpit & Score Answers"}</button>
+        </div>
+        <div style="text-align:center;padding:42px 20px;">
+          <h3 style="margin:0 0 8px;">${ar ? "قيّم إجابات المرشح لبناء هذا التقرير" : "Score answers to build this report"}</h3>
+          <p style="color:var(--text-secondary);max-width:460px;margin:0 auto 18px;">
+            ${ar ? "لم يتم تسجيل أي إجابة مقيّمة في هذه الجلسة بعد. بمجرد تقييم الأسئلة سيظهر تفصيل المستويات والأدلة هنا تلقائياً." : "No scored answers are recorded in this session yet. Score questions in the Focus Cockpit and this evidence report will populate automatically."}
+          </p>
+          <button class="btn btn-primary" onclick="resumeSession('${esc(targetId)}')">⚡ ${ar ? "فتح مقصورة المقابلة" : "Open Focus Cockpit"}</button>
+        </div>
+      </div>`;
+    document.getElementById("repSessionSel").addEventListener("change", (e) => {
+      state.selectedReportSessionId = e.target.value;
+      renderInterviewsWorkspace({ tab: "reports", sessionId: e.target.value });
+    });
+    return;
+  }
+
+  const fmt = (v) => (v !== null && v !== undefined ? `<span class="ltr-num">${Number(v).toFixed(2)} / 6.00</span>` : "—");
+  const divNotice = ar ? sc.feeling_divergence_notice_ar : sc.feeling_divergence_notice_en;
+  const alignNotice = ar ? sc.recommendation_alignment_notice_ar : sc.recommendation_alignment_notice_en;
+
+  const topicRows = sc.topic_summaries
+    .filter((tp) => tp.answer_count > 0 || tp.not_demonstrated_count > 0)
+    .map((tp) => {
+      const pct = tp.mean_score ? Math.min(100, Math.round((tp.mean_score / 6) * 100)) : 0;
+      return `
+      <tr>
+        <td>
+          <strong>${esc(ar ? tp.topic_name_ar : tp.topic_name_en)}</strong>
+          <div class="meter-track"><div class="meter-fill" style="width:${pct}%"></div></div>
+        </td>
+        <td>${tp.answer_count}</td>
+        <td><strong>${fmt(tp.mean_score)}</strong></td>
+        <td><span class="badge badge-level">L${tp.ceiling_level}</span></td>
+        <td><span class="badge badge-${esc(tp.confidence)}">${esc(tp.confidence.toUpperCase())}</span></td>
+        <td>${esc(ar ? tp.confidence_reason_ar : tp.confidence_reason_en)}</td>
+      </tr>`;
+    })
+    .join("");
+
+  const evidenceList = (items, emptyMsg) =>
+    items.length === 0
+      ? `<li style="color:var(--text-secondary)">${esc(emptyMsg)}</li>`
+      : items
+          .map(
+            (e) =>
+              `<li><code dir="ltr">${esc(e.question_id)}</code> (L${e.level}, ${e.score}/6): ${esc(ar ? e.summary_ar : e.summary_en)} ${e.notes ? `— <em>${esc(e.notes)}</em>` : ""}</li>`
+          )
+          .join("");
+
+  wrap.innerHTML = `
+    <div class="panel">
+      <div class="panel-header">
+        <select class="select" id="repSessionSel" style="width:auto;min-width:280px;">${sessionOpts}</select>
+        <!-- Single clean Export ▾ Menu instead of 6 cluttered buttons! -->
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="btn btn-sm" onclick="resumeSession('${esc(targetId)}')">⚡ ${ar ? "فتح الجلسة" : "Open Cockpit"}</button>
+          <div class="menu-wrap">
+            <button class="btn btn-sm btn-primary" onclick="toggleMenu('reportExportMenu', event)">
+              📤 ${ar ? "تصدير التقرير ▾" : "Export ▾"}
+            </button>
+            <div class="dropdown-panel hidden" id="reportExportMenu">
+              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=html&lang=en" target="_blank">🖨 Print / PDF (English)</a>
+              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=html&lang=ar" target="_blank">🖨 طباعة / PDF (عربي)</a>
+              <div class="dropdown-sep"></div>
+              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=md&lang=en" download>⬇ Markdown (.md · EN)</a>
+              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=md&lang=ar" download>⬇ Markdown (.md · عربي)</a>
+              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=json&lang=en" download>⬇ JSON (.json)</a>
+              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=csv&lang=en" download>⬇ CSV (.csv)</a>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      ${divNotice ? `<div class="alert-banner">⚠ ${esc(divNotice)}</div>` : ""}
+      ${alignNotice ? `<div class="alert-banner">ℹ ${esc(alignNotice)}</div>` : ""}
+
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">${ar ? "المعدل التقني العام" : "Technical Overall"}</div>
+          <div class="stat-value">${fmt(sc.technical_overall)}</div>
+          <div class="stat-sub">${ar ? "المواضيع التقنية فقط" : "Weighted technical topics"}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">${ar ? "مجال العمل وتصميم الأنظمة" : "Domain & System Design"}</div>
+          <div class="stat-value" style="font-size:19px;">Domain: ${fmt(sc.business_understanding)}<br/>SD: ${fmt(sc.system_design)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">${ar ? "التواصل (منفصل)" : "Communication (Isolated)"}</div>
+          <div class="stat-value">${fmt(sc.communication_separate)}</div>
+          <div class="stat-sub">${ar ? "انطباع المحاور:" : "Feeling:"} <span class="ltr-num">${sc.feeling_score ? sc.feeling_score + " / 10" : "—"}</span></div>
+        </div>
+      </div>
+
+      <div class="lang-box" style="margin-bottom:18px;">
+        <div><strong>${ar ? "المستوى المقترح بالأدلة:" : "Evidence-Based Recommended Level:"}</strong> <span class="badge badge-reviewed">${esc(sc.recommended_role_level)}</span> — ${esc(ar ? sc.recommended_role_evidence_ar : sc.recommended_role_evidence_en)}</div>
+        <div style="margin-top:6px;"><strong>${ar ? "قرار المحاور:" : "Interviewer Decision:"}</strong> <span class="badge badge-level">${esc(rep.final_recommendation || "Pending")}</span> — ${esc(rep.final_rationale || "—")}</div>
+      </div>
+
+      <h3>${ar ? "المواضيع المقيّمة وسقف المستوى" : "Assessed Topics, Ceilings & Confidence"}</h3>
+      <div class="table-scroll" style="margin-bottom:18px;">
+        <table class="data-table">
+          <thead><tr><th>${ar ? "الموضوع" : "Topic"}</th><th>${ar ? "الأسئلة" : "Answers"}</th><th>${ar ? "المعدل" : "Mean"}</th><th>${ar ? "السقف" : "Ceiling"}</th><th>${ar ? "الثقة" : "Confidence"}</th><th>${ar ? "السبب" : "Reason"}</th></tr></thead>
+          <tbody>${topicRows}</tbody>
+        </table>
+      </div>
+
+      <div class="grid-2">
+        <div class="lang-box" style="border-inline-start:3px solid var(--emerald);">
+          <strong>✓ ${ar ? "نقاط القوة" : "Strong Areas"}</strong>
+          <ul>${evidenceList(sc.strong_areas, ar ? "لا توجد إجابات قوية مسجلة." : "No strong/expert answers yet.")}</ul>
+        </div>
+        <div class="lang-box" style="border-inline-start:3px solid var(--rose);">
+          <strong>⚑ ${ar ? "اشتباه الحفظ وفشل Twist" : "Memorization Alerts & Failed Twists"}</strong>
+          <ul>${evidenceList(sc.memorized_suspects, ar ? "لا يوجد اشتباه حفظ." : "None flagged.")}</ul>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("repSessionSel").addEventListener("change", (e) => {
+    state.selectedReportSessionId = e.target.value;
+    renderInterviewsWorkspace({ tab: "reports", sessionId: e.target.value });
+  });
+}
+
 /* ==========================================================================
-   MODALS: Manual Picker, Ad-Hoc, Business Domain (6 Stages + Payments), System Design, Wrap-Up
+   5. QUESTION LIBRARY (Master-Detail Split View: List Left, Full Answer & Hints Right)
+   ========================================================================== */
+async function renderQuestionLibrary(initialFilter = {}) {
+  await bootstrapReferenceData();
+  const ar = isArUi();
+  const box = document.getElementById("viewContainer");
+
+  const topicOpts = state.topics
+    .map(
+      (tp) =>
+        `<option value="${esc(tp.slug)}" ${initialFilter.topic === tp.slug ? "selected" : ""}>
+          ${esc(ar ? tp.name_ar : tp.name_en)} (${tp.question_count})
+        </option>`
+    )
+    .join("");
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+      <div class="filter-bar" style="margin:0;flex:1;">
+        <input class="input" id="qbSearch" placeholder="${ar ? "ابحث بالرمز أو نص السؤال..." : "Search ID, concept, keyword..."}" />
+        <select class="select" id="qbTopic"><option value="">${ar ? "كل المواضيع" : "All Topics"}</option>${topicOpts}</select>
+        <select class="select" id="qbLevel">
+          <option value="">${ar ? "كل المستويات" : "All Levels"}</option>
+          <option value="1">L1 Basic</option><option value="2">L2 Practical</option><option value="3">L3 Advanced</option><option value="4">L4 Production</option><option value="5">L5 Architect</option>
+        </select>
+        <select class="select" id="qbStatus">
+          <option value="">${ar ? "كل الحالات" : "All States"}</option>
+          <option value="draft" ${initialFilter.status === "draft" ? "selected" : ""}>Draft</option>
+          <option value="reviewed">Reviewed</option>
+          <option value="needs_ver">Needs Verification</option>
+        </select>
+      </div>
+
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn btn-sm btn-primary" onclick="openQuestionEditorModal(null)">${esc(t("btn_add_question"))}</button>
+        <div class="menu-wrap">
+          <button class="btn btn-sm" onclick="toggleMenu('libMoreMenu', event)">⋯</button>
+          <div class="dropdown-panel hidden" id="libMoreMenu">
+            <button class="dropdown-item" onclick="closeAllMenus(); openManageTopicsModal()">📁 ${ar ? "إدارة المواضيع المخصصة" : "Manage Custom Topics"}</button>
+            <button class="dropdown-item" onclick="closeAllMenus(); runLiveBankValidation()">✓ ${esc(t("btn_validate"))}</button>
+            <div class="dropdown-sep"></div>
+            <button class="dropdown-item" onclick="closeAllMenus(); openImportBankModal()">📥 ${esc(t("btn_import"))}</button>
+            <a class="dropdown-item" href="/api/questions/export?format=yaml" download>📤 Export YAML</a>
+            <a class="dropdown-item" href="/api/questions/export?format=json" download>📤 Export JSON</a>
+            <a class="dropdown-item" href="/api/questions/export?format=csv" download>📤 Export CSV</a>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="qbValidationBanner"></div>
+    <div class="library-split">
+      <div class="library-list-pane" id="libListPane"></div>
+      <div class="library-detail-pane" id="libDetailPane"></div>
+    </div>
+  `;
+
+  let cachedList = [];
+
+  const renderDetail = (q) => {
+    const detailEl = document.getElementById("libDetailPane");
+    if (!q) {
+      detailEl.innerHTML = `<p style="color:var(--text-secondary)">${ar ? "اختر سؤالاً من القائمة لعرض الإجابة الصحيحة والتلميحات." : "Select a question from the list to inspect its answer key, twist, and coaching hints."}</p>`;
+      return;
+    }
+    const kps = (q.knowledge_points || []).map((k) => `<li><code dir="ltr">${esc(k.id)}</code> — ${formatCodeInline(k.text)}</li>`).join("");
+    const crit = (q.evaluation_criteria || []).map((c) => `<li>${formatCodeInline(c)}</li>`).join("");
+    const strong = (q.strong_indicators || []).map((x) => `<li>${formatCodeInline(x)}</li>`).join("");
+    const weak = (q.weak_indicators || []).concat((q.misconceptions || []).map((m) => `Misconception: ${m}`)).map((x) => `<li>${formatCodeInline(x)}</li>`).join("");
+    const hints = ((ar ? q.hints?.ar : q.hints?.en) || q.hints?.en || [])
+      .map((h, i) => `<div class="hint-row"><div><strong>#${i + 1}:</strong> ${formatCodeInline(h)}</div></div>`)
+      .join("");
+
+    detailEl.innerHTML = `
+      <div class="panel-header">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <code dir="ltr" style="font-size:14px;font-weight:800;">${esc(q.id)}</code>
+          <span class="badge badge-level">L${q.level}</span>
+          <span class="badge badge-topic">${esc(q.topic)} / ${esc(q.subtopic)}</span>
+          <span class="badge ${q.status === "reviewed" ? "badge-reviewed" : "badge-draft"}">${esc(q.status)} · v${q.version_num || 1}</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${q.status !== "reviewed" ? `<button class="btn btn-sm btn-success" onclick="markReviewed('${esc(q.id)}')">✓ ${ar ? "اعتماد كمراجَع" : "Mark Reviewed"}</button>` : ""}
+          <button class="btn btn-sm" onclick="openQuestionEditorModal('${esc(q.id)}')">${ar ? "تعديل" : "Edit"}</button>
+          <button class="btn btn-sm btn-danger" onclick="retireQuestionById('${esc(q.id)}')">${ar ? "أرشفة" : "Retire"}</button>
+        </div>
+      </div>
+
+      <div class="bilingual-grid" style="margin-bottom:14px;">
+        <div class="lang-box" lang="en" dir="ltr">
+          <span class="lang-tag">English</span>
+          <p style="margin:0;font-weight:600;">${formatCodeInline(q.en.question)}</p>
+        </div>
+        <div class="lang-box" lang="ar" dir="rtl">
+          <span class="lang-tag">العربية</span>
+          <p style="margin:0;font-weight:600;">${formatCodeInline(q.ar.question)}</p>
+        </div>
+      </div>
+
+      <div class="answer-key-box">
+        <strong style="color:var(--emerald)">✅ ${ar ? "الإجابة الصحيحة المتوقعة وإجابة الـ Twist" : "Expected Correct Answer & Twist Key"}</strong>
+        <ul style="margin:6px 0 8px;padding-inline-start:18px;font-size:13.2px;">${kps}</ul>
+        ${q.twist_probe?.en ? `<div style="font-size:13px;margin-bottom:6px;"><strong>⚡ Twist:</strong> ${formatCodeInline(ar && q.twist_probe.ar ? q.twist_probe.ar : q.twist_probe.en)}</div>` : ""}
+        ${crit ? `<div style="font-size:12.5px;font-weight:700;color:var(--amber);">${ar ? "إجابة الـ Twist ومعيار الاجتياز:" : "Expected Twist Answer & Passing Criteria:"}</div><ul style="margin:4px 0 0;padding-inline-start:18px;font-size:13px;">${crit}</ul>` : ""}
+      </div>
+
+      <div class="grid-2" style="margin-bottom:12px;">
+        <div class="lang-box" style="border-inline-start:3px solid var(--emerald);">
+          <strong style="color:var(--emerald)">✓ ${esc(t("strong_title"))}</strong>
+          <ul style="margin:6px 0 0;padding-inline-start:18px;font-size:13px;">${strong}</ul>
+        </div>
+        <div class="lang-box" style="border-inline-start:3px solid var(--rose);">
+          <strong style="color:var(--rose)">⚑ ${esc(t("weak_title"))}</strong>
+          <ul style="margin:6px 0 0;padding-inline-start:18px;font-size:13px;">${weak}</ul>
+        </div>
+      </div>
+
+      <div class="playbook-box">
+        <strong style="color:var(--accent)">💡 ${ar ? "تلميحات توجيه المرشح" : "Interviewer Coaching Hints"}</strong>
+        ${hints}
+      </div>
+    `;
+  };
+
+  const loadList = async () => {
+    const params = new URLSearchParams();
+    const s = document.getElementById("qbSearch").value.trim();
+    const top = document.getElementById("qbTopic").value;
+    const lvl = document.getElementById("qbLevel").value;
+    const st = document.getElementById("qbStatus").value;
+    if (s) params.set("search", s);
+    if (top) params.set("topic", top);
+    if (lvl) params.set("level", lvl);
+    if (st === "draft" || st === "reviewed") params.set("status", st);
+    if (st === "needs_ver") params.set("needs_verification", "true");
+
+    cachedList = await api(`/api/questions?${params.toString()}`);
+    if (!state.selectedLibraryId || !cachedList.some((x) => x.id === state.selectedLibraryId)) {
+      state.selectedLibraryId = cachedList[0]?.id || null;
+    }
+
+    const listEl = document.getElementById("libListPane");
+    listEl.innerHTML =
+      `<div style="font-size:11.5px;color:var(--text-muted);padding:4px 8px 6px;">${cachedList.length} ${ar ? "سؤال" : "questions"}</div>` +
+      cachedList
+        .map(
+          (q) => `
+          <button class="lib-row ${q.id === state.selectedLibraryId ? "selected" : ""}" data-qid="${esc(q.id)}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <code dir="ltr" style="font-size:11.5px;">${esc(q.id)}</code>
+              <span style="display:flex;gap:4px;">
+                <span class="badge badge-level">L${q.level}</span>
+                <span class="badge ${q.status === "reviewed" ? "badge-reviewed" : "badge-draft"}">${q.status === "reviewed" ? "✓" : "draft"}</span>
+              </span>
+            </div>
+            <div class="lib-row-title" dir="${ar ? "rtl" : "ltr"}">${esc(ar ? q.ar.question : q.en.question)}</div>
+          </button>`
+        )
+        .join("");
+
+    listEl.querySelectorAll(".lib-row").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedLibraryId = btn.getAttribute("data-qid");
+        listEl.querySelectorAll(".lib-row").forEach((b) => b.classList.toggle("selected", b === btn));
+        renderDetail(cachedList.find((x) => x.id === state.selectedLibraryId));
+      });
+    });
+
+    renderDetail(cachedList.find((x) => x.id === state.selectedLibraryId));
+  };
+
+  window.reloadQuestionBankTable = loadList;
+  ["qbSearch", "qbTopic", "qbLevel", "qbStatus"].forEach((id) =>
+    document.getElementById(id).addEventListener("input", loadList)
+  );
+  loadList();
+}
+
+window.markReviewed = async function (id) {
+  await api(`/api/questions/${encodeURIComponent(id)}/review`, { method: "POST" });
+  toast(`${id} marked as reviewed ✓`);
+  if (window.reloadQuestionBankTable) window.reloadQuestionBankTable();
+};
+
+window.retireQuestionById = async function (id) {
+  await api(`/api/questions/${encodeURIComponent(id)}`, { method: "DELETE" });
+  toast(`${id} retired (past interviews preserved)`);
+  if (window.reloadQuestionBankTable) window.reloadQuestionBankTable();
+};
+
+window.runLiveBankValidation = async function () {
+  const rep = await api("/api/questions/validate");
+  const el = document.getElementById("qbValidationBanner");
+  if (!el) return;
+  el.innerHTML = `
+    <div class="alert-banner" style="border-inline-start-color:${rep.valid ? "var(--emerald)" : "var(--rose)"}">
+      <strong>Validator Result:</strong> ${rep.valid ? "✓ VALID (0 errors)" : `✕ ${rep.errors.length} error(s)`}
+      across ${rep.question_count} active questions · ${rep.warnings.length} progression/duplicate warning(s).
+    </div>`;
+};
+
+window.openManageTopicsModal = async function () {
+  await bootstrapReferenceData();
+  const ar = isArUi();
+  const listHtml = state.topics
+    .map(
+      (tp) => `
+      <div class="kp-row">
+        <span><strong>${esc(ar ? tp.name_ar : tp.name_en)}</strong> <code dir="ltr">${esc(tp.slug)}</code></span>
+        <span class="badge badge-topic">${tp.question_count} Q</span>
+      </div>`
+    )
+    .join("");
+  openModal(
+    ar ? "إدارة المواضيع والتصنيفات" : "Topics & Custom Categories",
+    `
+    <div class="filter-bar">
+      <input class="input" id="ntSlug" placeholder="slug (e.g. graphql)" />
+      <input class="input" id="ntEn" placeholder="English Name" />
+      <input class="input" id="ntAr" dir="rtl" placeholder="الاسم بالعربية" />
+      <button class="btn btn-primary" id="ntAddBtn" style="flex:0 0 auto;">+ Add</button>
+    </div>
+    <div style="max-height:50vh;overflow-y:auto;">${listHtml}</div>
+    `
+  );
+  document.getElementById("ntAddBtn").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/topics", {
+        method: "POST",
+        body: JSON.stringify({
+          slug: document.getElementById("ntSlug").value,
+          name_en: document.getElementById("ntEn").value,
+          name_ar: document.getElementById("ntAr").value,
+        }),
+      });
+      await api(`/api/topics/${res.slug}/subtopics`, {
+        method: "POST",
+        body: JSON.stringify({ slug: "general", name_en: "General", name_ar: "عام" }),
+      });
+      toast("Custom topic created ✓");
+      closeModal();
+      renderQuestionLibrary();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+};
+
+/* ==========================================================================
+   6. SETTINGS SCREEN (Human-Readable Labels, Grouped Cleanly — No Raw Snake_Case!)
+   ========================================================================== */
+async function renderSettingsScreen() {
+  const data = await api("/api/settings");
+  const ar = isArUi();
+  const box = document.getElementById("viewContainer");
+
+  const groups = [
+    { id: "roles", title: ar ? "معايير المستويات الوظيفية المقترحة" : "Recommended Role Level Thresholds" },
+    { id: "confidence", title: ar ? "قواعد مستوى الثقة في التقييم" : "Assessment Confidence Rules" },
+    { id: "divergence", title: ar ? "تنبيه التباين بين الانطباع والأدلة" : "Interviewer Feeling vs. Evidence Divergence" },
+  ];
+
+  const groupHtml = groups
+    .map((g) => {
+      const fields = Object.entries(data.settings)
+        .filter(([k]) => (window.SETTINGS_META[k]?.group || "roles") === g.id)
+        .map(([k, v]) => {
+          const meta = window.SETTINGS_META[k];
+          const label = meta ? (ar ? meta.ar : meta.en) : k.replace(/_/g, " ");
+          return `
+            <div class="form-group">
+              <label class="form-label">${esc(label)}</label>
+              <input class="input setting-inp" data-key="${esc(k)}" value="${esc(v)}" />
+            </div>`;
+        })
+        .join("");
+      return `
+        <div class="panel" style="margin-bottom:16px;">
+          <h3 style="margin:0 0 12px;font-size:15px;">${esc(g.title)}</h3>
+          <div class="grid-2">${fields}</div>
+        </div>`;
+    })
+    .join("");
+
+  const formulas = Object.entries(data.formulas)
+    .map(([k, v]) => `<div class="lang-box" style="margin-bottom:10px;"><strong>${esc(k.replace(/_/g, " ").toUpperCase())}</strong><p style="margin:6px 0 0;font-size:13px;">${esc(v)}</p></div>`)
+    .join("");
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+      <p style="margin:0;color:var(--text-secondary);font-size:13.5px;">
+        ${ar ? "اضبط قواعد التقييم ومستويات الثقة بما يتناسب مع معايير فريقك." : "Tune role thresholds, confidence criteria, and divergence notices to match your hiring bar."}
+      </p>
+      <button class="btn btn-primary" id="saveSettingsBtn">✓ ${ar ? "حفظ الإعدادات" : "Save Settings"}</button>
+    </div>
+
+    <div class="cockpit-grid">
+      <div>${groupHtml}</div>
+      <div class="panel">
+        <div class="panel-header">
+          <h3 class="panel-title">${ar ? "شفافية المعادلات الحسابية" : "Transparent Scoring Formulas"}</h3>
+        </div>
+        ${formulas}
+      </div>
+    </div>
+  `;
+
+  document.getElementById("saveSettingsBtn").addEventListener("click", async () => {
+    const map = {};
+    document.querySelectorAll(".setting-inp").forEach((el) => {
+      map[el.getAttribute("data-key")] = el.value.trim();
+    });
+    await api("/api/settings", { method: "PUT", body: JSON.stringify(map) });
+    toast(ar ? "تم حفظ الإعدادات ✓" : "Settings saved ✓");
+  });
+}
+
+/* ==========================================================================
+   MODALS (Manual Picker, Ad-Hoc, Business Domain, System Design, Wrap-Up, Editor, Import)
    ========================================================================== */
 function openModal(title, html) {
   document.getElementById("modalTitle").textContent = title;
@@ -1290,14 +2008,9 @@ function openModal(title, html) {
   document.getElementById("modalBackdrop").classList.remove("hidden");
 }
 
-window.closeCandidateScreenShare = function () {
-  document.getElementById("candidateOverlay").classList.add("hidden");
-};
-
 window.closeModal = function () {
   document.getElementById("modalBackdrop").classList.add("hidden");
 };
-
 function closeModal() {
   window.closeModal();
 }
@@ -1306,21 +2019,16 @@ window.openManualPickerModal = async function () {
   await bootstrapReferenceData();
   const questions = await api("/api/questions");
   const asked = new Set((state.sessionDetail?.questions || []).map((q) => q.question_id));
-
-  const topicOpts = state.topics
-    .map((tp) => `<option value="${esc(tp.slug)}">${esc(state.uiLang === "ar" ? tp.name_ar : tp.name_en)}</option>`)
-    .join("");
+  const ar = isArUi();
+  const topicOpts = state.topics.map((tp) => `<option value="${esc(tp.slug)}">${esc(ar ? tp.name_ar : tp.name_en)}</option>`).join("");
 
   openModal(
-    state.uiLang === "ar" ? "اختيار سؤال يدوي من البنك" : "Manual Question Picker",
+    ar ? "اختيار سؤال يدوي من المكتبة" : "Pick Question From Library",
     `
     <div class="filter-bar">
       <input class="input" id="mpSearch" placeholder="Search ID, topic, keyword..." />
       <select class="select" id="mpTopic"><option value="">All Topics</option>${topicOpts}</select>
-      <select class="select" id="mpLevel">
-        <option value="">All Levels</option>
-        <option value="1">L1</option><option value="2">L2</option><option value="3">L3</option><option value="4">L4</option><option value="5">L5</option>
-      </select>
+      <select class="select" id="mpLevel"><option value="">All Levels</option><option value="1">L1</option><option value="2">L2</option><option value="3">L3</option><option value="4">L4</option><option value="5">L5</option></select>
     </div>
     <div id="mpResults" style="max-height:55vh;overflow-y:auto;"></div>
     `
@@ -1338,23 +2046,17 @@ window.openManualPickerModal = async function () {
         <div class="suggestion-card" style="opacity:${asked.has(q.id) ? 0.55 : 1}">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <div>
-              <code dir="ltr">${esc(q.id)}</code>
-              <span class="badge badge-level">L${q.level}</span>
-              <span class="badge badge-topic">${esc(q.topic)}</span>
-              ${asked.has(q.id) ? `<span class="badge badge-draft">Asked</span>` : ""}
+              <code dir="ltr">${esc(q.id)}</code> <span class="badge badge-level">L${q.level}</span> <span class="badge badge-topic">${esc(q.topic)}</span>
             </div>
             <button class="btn btn-sm btn-primary" onclick="askQuestionById('${esc(q.id)}','manual')">Ask</button>
           </div>
-          <div style="font-size:13px;">${esc(state.uiLang === "ar" ? q.ar.question : q.en.question)}</div>
+          <div style="font-size:13px;">${esc(ar ? q.ar.question : q.en.question)}</div>
         </div>`
       )
       .join("");
     document.getElementById("mpResults").innerHTML = rows || "<p>No matching questions.</p>";
   };
-
-  ["mpSearch", "mpTopic", "mpLevel"].forEach((id) =>
-    document.getElementById(id).addEventListener("input", renderList)
-  );
+  ["mpSearch", "mpTopic", "mpLevel"].forEach((id) => document.getElementById(id).addEventListener("input", renderList));
   renderList();
 };
 
@@ -1364,27 +2066,15 @@ window.openAdhocModal = async function () {
     .map((tp) => `<option value="${esc(tp.slug)}" ${tp.slug === state.sessionDetail?.current_topic_slug ? "selected" : ""}>${esc(tp.name_en)}</option>`)
     .join("");
   openModal(
-    state.uiLang === "ar" ? "إضافة سؤال فوري مخصص للجلسة" : "Ask Ad-Hoc Interviewer Question",
+    isArUi() ? "إضافة سؤال فوري مخصص" : "Ask Ad-Hoc Question",
     `
     <div class="grid-2">
-      <div class="form-group">
-        <label class="form-label">Topic</label>
-        <select class="select" id="adhocTopic">${topicOpts}</select>
-      </div>
-      <div class="form-group">
-        <label class="form-label">Level (1–5)</label>
-        <input type="number" min="1" max="5" value="3" class="input" id="adhocLevel" />
-      </div>
+      <div class="form-group"><label class="form-label">Topic</label><select class="select" id="adhocTopic">${topicOpts}</select></div>
+      <div class="form-group"><label class="form-label">Level (1–5)</label><input type="number" min="1" max="5" value="3" class="input" id="adhocLevel" /></div>
     </div>
-    <div class="form-group">
-      <label class="form-label">Question (English)</label>
-      <textarea class="textarea" id="adhocEn" placeholder="Type your spontaneous follow-up question..."></textarea>
-    </div>
-    <div class="form-group">
-      <label class="form-label">السؤال (بالعربية — اختياري)</label>
-      <textarea class="textarea" id="adhocAr" dir="rtl" placeholder="اكتب السؤال الفوري بالعربية..."></textarea>
-    </div>
-    <button class="btn btn-primary" id="adhocSubmitBtn">Log &amp; Ask Ad-Hoc Question</button>
+    <div class="form-group"><label class="form-label">Question (English)</label><textarea class="textarea" id="adhocEn"></textarea></div>
+    <div class="form-group"><label class="form-label">السؤال (عربي — اختياري)</label><textarea class="textarea" id="adhocAr" dir="rtl"></textarea></div>
+    <button class="btn btn-primary" id="adhocSubmitBtn">Log &amp; Ask</button>
     `
   );
   document.getElementById("adhocSubmitBtn").addEventListener("click", async () => {
@@ -1402,56 +2092,37 @@ window.openAdhocModal = async function () {
       });
       state.sessionDetail = updated;
       state.activeSqIndex = updated.questions.length - 1;
+      state.evalDraft = null;
       closeModal();
-      paintCockpit();
+      paintFocusCockpit();
+      broadcastCandidateSync();
     } catch (err) {
       toast(err.message);
     }
   });
 };
 
-/* Section 10: 6-Stage Business Domain + Payments Extension */
 window.openDomainAssessmentModal = async function () {
   await bootstrapReferenceData();
   const sid = state.sessionDetail.session.id;
   const saved = await api(`/api/sessions/${sid}/business`);
-
+  const ar = isArUi();
   const domOpts = state.domains
-    .map(
-      (d) =>
-        `<option value="${esc(d.slug)}" ${(saved.domain_slug || "payments") === d.slug ? "selected" : ""}>
-          ${esc(state.uiLang === "ar" ? d.name_ar : d.name_en)}
-        </option>`
-    )
+    .map((d) => `<option value="${esc(d.slug)}" ${(saved.domain_slug || "payments") === d.slug ? "selected" : ""}>${esc(ar ? d.name_ar : d.name_en)}</option>`)
     .join("");
 
   openModal(
-    state.uiLang === "ar" ? "تقييم فهم مجال العمل (6 مراحل + المدفوعات)" : "Business-Domain Assessment (6 Stages + Payments Extension)",
+    ar ? "تقييم فهم مجال العمل (6 مراحل + المدفوعات)" : "Business Domain Assessment (6 Stages + Payments)",
     `
     <div class="grid-2">
-      <div class="form-group">
-        <label class="form-label">Domain Template</label>
-        <select class="select" id="bizDomainSel">${domOpts}</select>
-      </div>
-      <div class="form-group">
-        <label class="form-label">Candidate's Real Project Name (<code>{project}</code>)</label>
-        <input class="input" id="bizProjectInp" value="${esc(saved.project_name || "Core Wallet Engine")}" />
-      </div>
-      <div class="form-group">
-        <label class="form-label">Main Business Entity (<code>{main_entity}</code>)</label>
-        <input class="input" id="bizEntityInp" value="${esc(saved.main_entity || "Payment Transaction")}" />
-      </div>
-      <div class="form-group">
-        <label class="form-label">Candidate's Claimed Role</label>
-        <input class="input" id="bizRoleInp" value="${esc(saved.candidate_role || "Senior Backend Engineer")}" />
-      </div>
+      <div class="form-group"><label class="form-label">Domain</label><select class="select" id="bizDomainSel">${domOpts}</select></div>
+      <div class="form-group"><label class="form-label">Project Name</label><input class="input" id="bizProjectInp" value="${esc(saved.project_name || "Core Wallet Engine")}" /></div>
+      <div class="form-group"><label class="form-label">Main Entity</label><input class="input" id="bizEntityInp" value="${esc(saved.main_entity || "Payment Transaction")}" /></div>
+      <div class="form-group"><label class="form-label">Candidate's Role</label><input class="input" id="bizRoleInp" value="${esc(saved.candidate_role || "Senior Backend Engineer")}" /></div>
     </div>
     <div id="bizStagesContainer"></div>
-    <div class="form-group" style="margin-top:12px;">
-      <label class="form-label">Domain Consistency &amp; 'I vs We' Verification Notes</label>
-      <textarea class="textarea" id="bizNotesInp">${esc(saved.notes || "")}</textarea>
-    </div>
-    <button class="btn btn-primary" id="saveBizBtn">Save Business Domain Score</button>
+    <div class="form-group" style="margin-top:12px;"><label class="form-label">Verification Notes</label><textarea class="textarea" id="bizNotesInp">${esc(saved.notes || "")}</textarea></div>
+    <button class="btn btn-primary" id="saveBizBtn">Save Domain Score</button>
     `
   );
 
@@ -1467,17 +2138,15 @@ window.openDomainAssessmentModal = async function () {
 
     const stagesHtml = dom.stages
       .map((st) => {
-        const prompts = (state.uiLang === "ar" ? st.prompts_ar : st.prompts_en)
-          .map((p) => `<li>${esc(interp(p))}</li>`)
-          .join("");
+        const prompts = (ar ? st.prompts_ar : st.prompts_en).map((p) => `<li>${esc(interp(p))}</li>`).join("");
         const cur = stageScores[st.slug] || "";
         return `
-          <div class="lang-box" style="margin-bottom:10px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-              <strong>${esc(state.uiLang === "ar" ? st.title_ar : st.title_en)}</strong>
+          <div class="lang-box" style="margin-bottom:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong>${esc(ar ? st.title_ar : st.title_en)}</strong>
               <select class="select biz-stage-sel" data-slug="${esc(st.slug)}" style="width:auto;padding:4px 8px;">
-                <option value="">— Score 1–6 —</option>
-                ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(cur) === n ? "selected" : ""}>${esc(window.SCORE_LABELS[state.uiLang][n])}</option>`).join("")}
+                <option value="">— 1..6 —</option>
+                ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(cur) === n ? "selected" : ""}>${esc(window.SCORE_LABELS[uiLang()][n])}</option>`).join("")}
               </select>
             </div>
             <ul style="margin:6px 0 0;padding-inline-start:18px;font-size:13px;">${prompts}</ul>
@@ -1486,70 +2155,57 @@ window.openDomainAssessmentModal = async function () {
       .join("");
 
     const extHtml =
-      dom.extensions && dom.extensions.length
-        ? `<h4 style="margin:14px 0 8px;color:var(--amber)">💳 Payments &amp; FinTech Deep-Dive Extension</h4>` +
+      dom.extensions?.length
+        ? `<h4 style="margin:12px 0 8px;color:var(--amber)">💳 Payments & FinTech Extension</h4>` +
           dom.extensions
             .map((ex) => {
               const cur = payScores[ex.code] || "";
               return `
                 <div class="lang-box" style="margin-bottom:8px;border-inline-start:3px solid var(--amber);">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                    <strong>${esc(state.uiLang === "ar" ? ex.title_ar : ex.title_en)}</strong>
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <strong>${esc(ar ? ex.title_ar : ex.title_en)}</strong>
                     <select class="select biz-pay-sel" data-code="${esc(ex.code)}" style="width:auto;padding:4px 8px;">
-                      <option value="">— Score 1–6 —</option>
-                      ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(cur) === n ? "selected" : ""}>${esc(window.SCORE_LABELS[state.uiLang][n])}</option>`).join("")}
+                      <option value="">— 1..6 —</option>
+                      ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(cur) === n ? "selected" : ""}>${esc(window.SCORE_LABELS[uiLang()][n])}</option>`).join("")}
                     </select>
                   </div>
-                  <p style="margin:5px 0 0;font-size:13px;">${esc(state.uiLang === "ar" ? ex.probe_ar : ex.probe_en)}</p>
+                  <p style="margin:4px 0 0;font-size:13px;">${esc(ar ? ex.probe_ar : ex.probe_en)}</p>
                 </div>`;
             })
             .join("")
         : "";
 
     document.getElementById("bizStagesContainer").innerHTML = stagesHtml + extHtml;
-
     document.querySelectorAll(".biz-stage-sel").forEach((el) =>
-      el.addEventListener("change", () => {
-        if (el.value) stageScores[el.getAttribute("data-slug")] = Number(el.value);
-      })
+      el.addEventListener("change", () => { if (el.value) stageScores[el.getAttribute("data-slug")] = Number(el.value); })
     );
     document.querySelectorAll(".biz-pay-sel").forEach((el) =>
-      el.addEventListener("change", () => {
-        if (el.value) payScores[el.getAttribute("data-code")] = Number(el.value);
-      })
+      el.addEventListener("change", () => { if (el.value) payScores[el.getAttribute("data-code")] = Number(el.value); })
     );
   };
-
-  ["bizDomainSel", "bizProjectInp", "bizEntityInp"].forEach((id) =>
-    document.getElementById(id).addEventListener("input", renderStages)
-  );
+  ["bizDomainSel", "bizProjectInp", "bizEntityInp"].forEach((id) => document.getElementById(id).addEventListener("input", renderStages));
   renderStages();
 
   document.getElementById("saveBizBtn").addEventListener("click", async () => {
-    try {
-      await api(`/api/sessions/${sid}/business`, {
-        method: "PUT",
-        body: JSON.stringify({
-          domain_slug: document.getElementById("bizDomainSel").value,
-          project_name: document.getElementById("bizProjectInp").value,
-          main_entity: document.getElementById("bizEntityInp").value,
-          candidate_role: document.getElementById("bizRoleInp").value,
-          stage_scores: stageScores,
-          payment_checks: payScores,
-          notes: document.getElementById("bizNotesInp").value,
-        }),
-      });
-      state.sessionDetail = await api(`/api/sessions/${sid}`);
-      closeModal();
-      paintCockpit();
-      toast("Business Domain assessment saved ✓");
-    } catch (err) {
-      toast(err.message);
-    }
+    await api(`/api/sessions/${sid}/business`, {
+      method: "PUT",
+      body: JSON.stringify({
+        domain_slug: document.getElementById("bizDomainSel").value,
+        project_name: document.getElementById("bizProjectInp").value,
+        main_entity: document.getElementById("bizEntityInp").value,
+        candidate_role: document.getElementById("bizRoleInp").value,
+        stage_scores: stageScores,
+        payment_checks: payScores,
+        notes: document.getElementById("bizNotesInp").value,
+      }),
+    });
+    state.sessionDetail = await api(`/api/sessions/${sid}`);
+    closeModal();
+    paintFocusCockpit();
+    toast("Business Domain saved ✓");
   });
 };
 
-/* Section 11: 9-Dimension System Design & Leadership Rubric */
 window.openSysDesignModal = async function () {
   const sid = state.sessionDetail.session.id;
   const saved = await api(`/api/sessions/${sid}/sysdesign`);
@@ -1557,110 +2213,87 @@ window.openSysDesignModal = async function () {
   const lScores = saved.leadership_scores || {};
 
   const sdCriteria = [
-    ["requirements", "1. Requirements & Constraints Clarification"],
-    ["estimation", "2. Capacity & Scale Estimation"],
-    ["high_level", "3. High-Level Architecture Decomposition"],
-    ["data_model", "4. Data Model, Storage & Consistency Choice"],
-    ["scaling", "5. Bottlenecks & Horizontal Scaling (10x Growth)"],
-    ["failure_handling", "6. Failure Modes, Timeouts, Idempotency & DLQ"],
-    ["tradeoffs", "7. Explicit Trade-Off Reasoning"],
-    ["observability", "8. Metrics, Tracing, SLIs/SLOs & Alerting"],
-    ["security", "9. AuthN/AuthZ, Secrets & Data Protection"],
+    ["requirements", "1. Requirements & Constraints"],
+    ["estimation", "2. Capacity Estimation"],
+    ["high_level", "3. High-Level Architecture"],
+    ["data_model", "4. Data Model & Consistency"],
+    ["scaling", "5. Scaling & Bottlenecks"],
+    ["failure_handling", "6. Failure Modes & Idempotency"],
+    ["tradeoffs", "7. Trade-Off Reasoning"],
+    ["observability", "8. Observability & SLOs"],
+    ["security", "9. Security & AuthZ"],
   ];
-
   const leadCriteria = [
-    ["tech_debt", "1. Pragmatic Technical Debt vs Deadline Trade-offs"],
-    ["code_review", "2. Code Review Rigor & Mentoring Empathy"],
-    ["conflict", "3. Resolving Senior Disagreements (ADR / Disagree & Commit)"],
-    ["incident_cmd", "4. Production Incident Triage & Calm Mitigation"],
+    ["tech_debt", "1. Tech Debt vs Deadlines"],
+    ["code_review", "2. Code Review & Mentoring"],
+    ["conflict", "3. Resolving Disagreements"],
+    ["incident_cmd", "4. Production Incident Triage"],
   ];
 
-  const renderRows = (items, cls, store) =>
+  const rows = (items, cls, store) =>
     items
       .map(
         ([k, lbl]) => `
         <div class="kp-row">
           <span>${esc(lbl)}</span>
           <select class="select ${cls}" data-key="${k}" style="width:auto;padding:4px 8px;">
-            <option value="">— 1..6 —</option>
-            ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(store[k]) === n ? "selected" : ""}>${esc(window.SCORE_LABELS[state.uiLang][n])}</option>`).join("")}
+            <option value="">—</option>
+            ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(store[k]) === n ? "selected" : ""}>${esc(window.SCORE_LABELS[uiLang()][n])}</option>`).join("")}
           </select>
         </div>`
       )
       .join("");
 
   openModal(
-    state.uiLang === "ar" ? "تقييم تصميم الأنظمة والقيادة التقنية" : "System Design (9-Criteria Rubric) & Leadership Assessment",
+    "System Design & Leadership Rubric",
     `
-    <div class="form-group">
-      <label class="form-label">System Design Scenario Title</label>
-      <input class="input" id="sdTitleInp" value="${esc(saved.scenario_title || "Multi-AZ Wallet Ledger & Guaranteed Notification Service")}" />
-    </div>
+    <div class="form-group"><label class="form-label">Scenario Title</label><input class="input" id="sdTitleInp" value="${esc(saved.scenario_title || "Wallet Ledger & Guaranteed Notification Service")}" /></div>
     <div class="grid-2">
-      <div class="lang-box">
-        <strong>🏗 System Design Rubric (1–6)</strong>
-        ${renderRows(sdCriteria, "sd-rubric-sel", rScores)}
-      </div>
-      <div class="lang-box">
-        <strong>🧭 Technical Leadership Rubric (1–6)</strong>
-        ${renderRows(leadCriteria, "lead-rubric-sel", lScores)}
-      </div>
+      <div class="lang-box"><strong>🏗 System Design (1–6)</strong>${rows(sdCriteria, "sd-rubric-sel", rScores)}</div>
+      <div class="lang-box"><strong>🧭 Leadership (1–6)</strong>${rows(leadCriteria, "lead-rubric-sel", lScores)}</div>
     </div>
-    <div class="form-group" style="margin-top:12px;">
-      <label class="form-label">Architecture &amp; Leadership Evidence Notes</label>
-      <textarea class="textarea" id="sdNotesInp">${esc(saved.notes || "")}</textarea>
-    </div>
-    <button class="btn btn-primary" id="saveSdBtn">Save System Design &amp; Leadership Scores</button>
+    <div class="form-group" style="margin-top:12px;"><label class="form-label">Notes</label><textarea class="textarea" id="sdNotesInp">${esc(saved.notes || "")}</textarea></div>
+    <button class="btn btn-primary" id="saveSdBtn">Save Scores</button>
     `
   );
 
   document.getElementById("saveSdBtn").addEventListener("click", async () => {
-    const rub = {};
-    const lead = {};
-    document.querySelectorAll(".sd-rubric-sel").forEach((el) => {
-      if (el.value) rub[el.getAttribute("data-key")] = Number(el.value);
+    const rub = {}, lead = {};
+    document.querySelectorAll(".sd-rubric-sel").forEach((el) => { if (el.value) rub[el.getAttribute("data-key")] = Number(el.value); });
+    document.querySelectorAll(".lead-rubric-sel").forEach((el) => { if (el.value) lead[el.getAttribute("data-key")] = Number(el.value); });
+    await api(`/api/sessions/${sid}/sysdesign`, {
+      method: "PUT",
+      body: JSON.stringify({
+        scenario_title: document.getElementById("sdTitleInp").value,
+        rubric_scores: rub,
+        leadership_scores: lead,
+        notes: document.getElementById("sdNotesInp").value,
+      }),
     });
-    document.querySelectorAll(".lead-rubric-sel").forEach((el) => {
-      if (el.value) lead[el.getAttribute("data-key")] = Number(el.value);
-    });
-    try {
-      await api(`/api/sessions/${sid}/sysdesign`, {
-        method: "PUT",
-        body: JSON.stringify({
-          scenario_title: document.getElementById("sdTitleInp").value,
-          rubric_scores: rub,
-          leadership_scores: lead,
-          notes: document.getElementById("sdNotesInp").value,
-        }),
-      });
-      state.sessionDetail = await api(`/api/sessions/${sid}`);
-      closeModal();
-      paintCockpit();
-      toast("System Design & Leadership scores saved ✓");
-    } catch (err) {
-      toast(err.message);
-    }
+    state.sessionDetail = await api(`/api/sessions/${sid}`);
+    closeModal();
+    paintFocusCockpit();
+    toast("System Design & Leadership saved ✓");
   });
 };
 
-/* Wrap-Up Modal: Feeling Score (1-10) + Final Recommendation + Mandatory Rationale */
 window.openWrapupModal = function () {
   const s = state.sessionDetail.session;
   const sc = state.sessionDetail.live_scores;
+  const ar = isArUi();
   openModal(
-    state.uiLang === "ar" ? "إنهاء المقابلة والقرار النهائي" : "Interview Wrap-Up, Feeling Score & Final Decision",
+    ar ? "إنهاء المقابلة والقرار النهائي" : "Finish Interview & Record Decision",
     `
     <div class="alert-banner">
-      <strong>Rule-Based Evidence Level:</strong> ${esc(sc.recommended_role_level)} —
-      ${esc(state.uiLang === "ar" ? sc.recommended_role_evidence_ar : sc.recommended_role_evidence_en)}
+      <strong>${ar ? "المستوى المقترح بالأدلة:" : "Evidence-Based Level:"}</strong> ${esc(sc.recommended_role_level)} — ${esc(ar ? sc.recommended_role_evidence_ar : sc.recommended_role_evidence_en)}
     </div>
     <div class="grid-2">
       <div class="form-group">
-        <label class="form-label">Interviewer Feeling Score (1–10 · Stored separately, NEVER used in math)</label>
-        <input type="number" min="1" max="10" class="input" id="wrapFeelingInp" value="${s.feeling_score || 7}" />
+        <label class="form-label">${ar ? "انطباع المحاور (1–10 · منفصل عن الدرجات)" : "Interviewer Feeling (1–10 · Isolated from math)"}</label>
+        <input type="number" min="1" max="10" class="input" id="wrapFeelingInp" value="${s.feeling_score || ""}" placeholder="1–10" />
       </div>
       <div class="form-group">
-        <label class="form-label">Final Recommendation</label>
+        <label class="form-label">${ar ? "القرار النهائي" : "Final Decision"}</label>
         <select class="select" id="wrapRecSel">
           <option value="STRONG_HIRE" ${s.final_recommendation === "STRONG_HIRE" ? "selected" : ""}>Strong Hire</option>
           <option value="HIRE" ${s.final_recommendation === "HIRE" || !s.final_recommendation ? "selected" : ""}>Hire</option>
@@ -1670,519 +2303,120 @@ window.openWrapupModal = function () {
       </div>
     </div>
     <div class="form-group">
-      <label class="form-label">Written Rationale (Mandatory — link decision to recorded evidence)</label>
-      <textarea class="textarea" id="wrapRationaleInp" placeholder="Summarize why you chose this recommendation based on ceiling levels, twist probes, and production judgment...">${esc(s.final_rationale || "")}</textarea>
+      <label class="form-label">${ar ? "حيثيات القرار (إلزامي)" : "Written Rationale (Required)"}</label>
+      <textarea class="textarea" id="wrapRationaleInp" placeholder="${ar ? "اربط قرارك بالأدلة وسقف المستويات..." : "Link your decision to recorded ceilings, twist probes, and evidence..."}">${esc(s.final_rationale || "")}</textarea>
     </div>
-    <button class="btn btn-success" id="finalizeInterviewBtn">Complete Interview &amp; Open Evidence Report</button>
+    <button class="btn btn-success" id="finalizeInterviewBtn">${ar ? "اعتماد القرار وفتح التقرير" : "Complete & Open Evidence Report"}</button>
     `
   );
 
   document.getElementById("finalizeInterviewBtn").addEventListener("click", async () => {
     try {
-      const sid = s.id;
-      await api(`/api/sessions/${sid}/wrapup`, {
+      const feelVal = document.getElementById("wrapFeelingInp").value;
+      await api(`/api/sessions/${s.id}/wrapup`, {
         method: "PUT",
         body: JSON.stringify({
-          feeling_score: Number(document.getElementById("wrapFeelingInp").value || 7),
+          feeling_score: feelVal ? Number(feelVal) : null,
           final_recommendation: document.getElementById("wrapRecSel").value,
           final_rationale: document.getElementById("wrapRationaleInp").value,
           elapsed_sec: state.sessionDetail.session.elapsed_sec,
           status: "completed",
         }),
       });
-      closeModal();
+      state.isLiveRunning = false;
       clearInterval(state.timerHandle);
-      navigate("reports", { sessionId: sid });
+      applyLocaleAndTheme();
+      closeModal();
+      navigate("interviews", { tab: "reports", sessionId: s.id });
     } catch (err) {
       toast(err.message);
     }
   });
 };
 
-/* ==========================================================================
-   4. QUESTION BANK MANAGEMENT (CRUD, Side-by-Side EN/AR, Versioning, Review, Import/Export)
-   ========================================================================== */
-async function renderQuestionBank(initialFilter = {}) {
-  await bootstrapReferenceData();
-  const box = document.getElementById("viewContainer");
-
-  const topicOpts = state.topics
-    .map(
-      (tp) =>
-        `<option value="${esc(tp.slug)}" ${initialFilter.topic === tp.slug ? "selected" : ""}>
-          ${esc(state.uiLang === "ar" ? tp.name_ar : tp.name_en)} (${tp.question_count})
-        </option>`
-    )
-    .join("");
-
-  box.innerHTML = `
-    <div class="panel">
-      <div class="panel-header">
-        <h2 class="panel-title">${esc(t("nav_bank"))}</h2>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;">
-          <button class="btn btn-sm ${state.qbShowAnswers ? "btn-success" : ""}" id="qbToggleAllAnswersBtn">
-            ${state.qbShowAnswers
-              ? (state.uiLang === "ar" ? "🙈 إخفاء كل الإجابات" : "🙈 Hide All Answers")
-              : (state.uiLang === "ar" ? "👁 إظهار كل الإجابات" : "👁 Show All Answers")}
-          </button>
-          <button class="btn btn-sm btn-primary" onclick="openQuestionEditorModal(null)">${esc(t("btn_add_question"))}</button>
-          <button class="btn btn-sm" onclick="openImportBankModal()">📥 ${esc(t("btn_import"))}</button>
-          <a class="btn btn-sm" href="/api/questions/export?format=yaml" download>📤 YAML</a>
-          <a class="btn btn-sm" href="/api/questions/export?format=json" download>📤 JSON</a>
-          <a class="btn btn-sm" href="/api/questions/export?format=csv" download>📤 CSV</a>
-          <button class="btn btn-sm" onclick="runLiveBankValidation()">✓ ${esc(t("btn_validate"))}</button>
-        </div>
-      </div>
-
-      <div class="filter-bar">
-        <input class="input" id="qbSearch" placeholder="Search ID, question text, concept..." />
-        <select class="select" id="qbTopic"><option value="">All Topics</option>${topicOpts}</select>
-        <select class="select" id="qbLevel">
-          <option value="">All Levels</option>
-          <option value="1">Level 1 (Basic)</option>
-          <option value="2">Level 2 (Practical)</option>
-          <option value="3">Level 3 (Advanced)</option>
-          <option value="4">Level 4 (Production)</option>
-          <option value="5">Level 5 (Architect/Lead)</option>
-        </select>
-        <select class="select" id="qbStatus">
-          <option value="">All Review States</option>
-          <option value="draft">Draft</option>
-          <option value="reviewed">Reviewed</option>
-          <option value="needs_ver">Needs Verification</option>
-          <option value="ar_rev">Arabic Needs Review</option>
-        </select>
-      </div>
-
-      <div id="qbValidationBanner"></div>
-      <div id="qbTableWrap"></div>
-    </div>
-  `;
-
-  const loadList = async () => {
-    const params = new URLSearchParams();
-    const s = document.getElementById("qbSearch").value.trim();
-    const top = document.getElementById("qbTopic").value;
-    const lvl = document.getElementById("qbLevel").value;
-    const st = document.getElementById("qbStatus").value;
-    if (s) params.set("search", s);
-    if (top) params.set("topic", top);
-    if (lvl) params.set("level", lvl);
-    if (st === "draft" || st === "reviewed") params.set("status", st);
-    if (st === "needs_ver") params.set("needs_verification", "true");
-    if (st === "ar_rev") params.set("ar_needs_review", "true");
-
-    const ar = state.uiLang === "ar";
-    const list = await api(`/api/questions?${params.toString()}`);
-    const rows = list
-      .map((q) => {
-        const kpsHtml = (q.knowledge_points || [])
-          .map((k) => `<li><code dir="ltr">${esc(k.id)}</code> — ${formatCodeInline(k.text)}</li>`)
-          .join("");
-        const critHtml = (q.evaluation_criteria || [])
-          .map((c) => `<li>${formatCodeInline(c)}</li>`)
-          .join("");
-        const hintsArr = (ar ? q.hints?.ar : q.hints?.en) || q.hints?.en || [];
-        const hintsHtml = hintsArr.map((h) => `<li>${formatCodeInline(h)}</li>`).join("");
-        const weakHtml = (q.weak_indicators || []).map((w) => `<li>${formatCodeInline(w)}</li>`).join("");
-        const twistTxt = ar && q.twist_probe?.ar ? q.twist_probe.ar : q.twist_probe?.en || "";
-
-        return `
-        <tr>
-          <td><code dir="ltr">${esc(q.id)}</code><div style="font-size:11px;color:var(--text-muted)">v${q.version_num || 1}</div></td>
-          <td><span class="badge badge-topic">${esc(q.topic)}</span><div style="font-size:11.5px;color:var(--text-secondary)">${esc(q.subtopic)}</div></td>
-          <td><span class="badge badge-level">L${q.level}</span> <span class="badge badge-medium">${esc(q.type)}</span></td>
-          <td style="min-width:340px;max-width:540px;">
-            <div lang="en" dir="ltr" style="font-size:13px;font-weight:500;">${formatCodeInline(q.en.question)}</div>
-            <div lang="ar" dir="rtl" style="font-size:13px;color:var(--text-secondary);margin-top:4px;">${formatCodeInline(q.ar.question)}</div>
-            <details class="qb-answer-inline" ${state.qbShowAnswers ? "open" : ""}>
-              <summary>${ar ? "✅ عرض الإجابة الصحيحة والـ Twist والتلميحات" : "✅ View Expected Answer, Twist Key & Hints"}</summary>
-              <div class="qb-answer-body">
-                <div>
-                  <strong style="color:var(--emerald)">${ar ? "الإجابة الصحيحة المتوقعة:" : "Expected Correct Answer:"}</strong>
-                  <ul>${kpsHtml}</ul>
-                </div>
-                ${
-                  twistTxt
-                    ? `<div><strong style="color:var(--amber)">⚡ Twist:</strong> ${formatCodeInline(twistTxt)}</div>`
-                    : ""
-                }
-                ${
-                  critHtml
-                    ? `<div><strong style="color:var(--amber)">${ar ? "إجابة الـ Twist ومعيار الاجتياز:" : "Twist Answer & Passing Criteria:"}</strong><ul>${critHtml}</ul></div>`
-                    : ""
-                }
-                ${
-                  hintsHtml
-                    ? `<div><strong style="color:var(--accent)">💡 ${ar ? "تلميحات المحاور:" : "Interviewer Hints:"}</strong><ul>${hintsHtml}</ul></div>`
-                    : ""
-                }
-                ${
-                  weakHtml
-                    ? `<div><strong style="color:var(--rose)">⚑ ${ar ? "علامات الحفظ والإنذار:" : "Red Flags:"}</strong><ul>${weakHtml}</ul></div>`
-                    : ""
-                }
-              </div>
-            </details>
-          </td>
-          <td>
-            <span class="badge ${q.status === "reviewed" ? "badge-reviewed" : "badge-draft"}">${esc(q.status)}</span>
-            ${q.needs_verification ? `<span class="badge badge-low">needs_verification</span>` : ""}
-          </td>
-          <td>
-            <div style="display:flex;gap:5px;flex-wrap:wrap;">
-              <button class="btn btn-sm btn-primary" onclick="openQuestionGuideModal('${esc(q.id)}')" title="Open full Answer Key, Hints &amp; Interaction Playbook">
-                ${ar ? "💡 الدليل" : "💡 Guide"}
-              </button>
-              ${
-                q.status !== "reviewed"
-                  ? `<button class="btn btn-sm btn-success" onclick="markReviewed('${esc(q.id)}')" title="One-click Mark Reviewed">✓ Review</button>`
-                  : ""
-              }
-              <button class="btn btn-sm" onclick="openQuestionEditorModal('${esc(q.id)}')">Edit</button>
-              <button class="btn btn-sm btn-danger" onclick="retireQuestionById('${esc(q.id)}')">Retire</button>
-            </div>
-          </td>
-        </tr>`;
-      })
-      .join("");
-
-    document.getElementById("qbTableWrap").innerHTML = `
-      <div style="margin-bottom:8px;font-size:12.5px;color:var(--text-secondary)">${state.uiLang === "ar" ? `عرض ${list.length} سؤال` : `Showing ${list.length} question(s)`}</div>
-      <div class="table-scroll">
-        <table class="data-table">
-          <thead><tr><th>ID / Ver</th><th>Topic</th><th>Lvl / Type</th><th>EN + AR Question</th><th>Status</th><th>Actions</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>`;
-  };
-
-  window.reloadQuestionBankTable = loadList;
-  document.getElementById("qbToggleAllAnswersBtn").addEventListener("click", () => {
-    state.qbShowAnswers = !state.qbShowAnswers;
-    const btn = document.getElementById("qbToggleAllAnswersBtn");
-    btn.classList.toggle("btn-success", state.qbShowAnswers);
-    btn.textContent = state.qbShowAnswers
-      ? state.uiLang === "ar"
-        ? "🙈 إخفاء كل الإجابات"
-        : "🙈 Hide All Answers"
-      : state.uiLang === "ar"
-        ? "👁 إظهار كل الإجابات"
-        : "👁 Show All Answers";
-    document.querySelectorAll(".qb-answer-inline").forEach((d) => {
-      d.open = state.qbShowAnswers;
-    });
-  });
-  ["qbSearch", "qbTopic", "qbLevel", "qbStatus"].forEach((id) =>
-    document.getElementById(id).addEventListener("input", loadList)
-  );
-  loadList();
-}
-
-window.openQuestionGuideModal = async function (id) {
-  const q = await api(`/api/questions/${encodeURIComponent(id)}`);
-  const ar = state.uiLang === "ar";
-  const kps = (q.knowledge_points || [])
-    .map((k) => `<li><code dir="ltr">${esc(k.id)}</code> — ${formatCodeInline(k.text)}</li>`)
-    .join("");
-  const crit = (q.evaluation_criteria || []).map((c) => `<li>${formatCodeInline(c)}</li>`).join("");
-  const strong = (q.strong_indicators || []).map((x) => `<li>${formatCodeInline(x)}</li>`).join("");
-  const weak = (q.weak_indicators || [])
-    .concat((q.misconceptions || []).map((m) => `Misconception: ${m}`))
-    .map((x) => `<li>${formatCodeInline(x)}</li>`)
-    .join("");
-  const hints = ((ar ? q.hints?.ar : q.hints?.en) || q.hints?.en || [])
-    .map((h, i) => `<div class="hint-row"><div><strong>#${i + 1}:</strong> ${formatCodeInline(h)}</div></div>`)
-    .join("");
-  const steps = getInteractionPlaybook(q.type, ar)
-    .map((s) => `<div class="playbook-step"><strong>${esc(s.title)}</strong><div>${esc(s.body)}</div></div>`)
-    .join("");
-
-  openModal(
-    `${q.id} — ${ar ? "دليل المحاور والإجابة الصحيحة والتلميحات" : "Interviewer Guide, Answer Key & Hints"}`,
-    `
-    <div class="bilingual-grid" style="margin-bottom:14px;">
-      <div class="lang-box" lang="en" dir="ltr">
-        <span class="lang-tag">English (LTR)</span>
-        <p style="margin:0;font-weight:600;">${formatCodeInline(q.en.question)}</p>
-      </div>
-      <div class="lang-box" lang="ar" dir="rtl">
-        <span class="lang-tag">العربية (RTL)</span>
-        <p style="margin:0;font-weight:600;">${formatCodeInline(q.ar.question)}</p>
-      </div>
-    </div>
-
-    <div class="answer-key-box">
-      <strong style="color:var(--emerald)">✅ ${ar ? "مفتاح الإجابة الصحيحة المتوقعة وإجابة الـ Twist" : "Expected Correct Answer & Twist Key"}</strong>
-      <ul style="margin:6px 0 8px;padding-inline-start:18px;font-size:13.2px;">${kps}</ul>
-      ${q.twist_probe?.en ? `<div style="font-size:13px;margin-bottom:6px;"><strong>⚡ Twist:</strong> ${formatCodeInline(ar && q.twist_probe.ar ? q.twist_probe.ar : q.twist_probe.en)}</div>` : ""}
-      ${crit ? `<div style="font-size:12.5px;font-weight:700;color:var(--amber);">${ar ? "إجابة الـ Twist ومعيار الاجتياز:" : "Expected Twist Answer & Passing Criteria:"}</div><ul style="margin:4px 0 0;padding-inline-start:18px;font-size:13px;">${crit}</ul>` : ""}
-    </div>
-
-    <div class="grid-2" style="margin-bottom:12px;">
-      <div class="lang-box" style="border-inline-start:3px solid var(--emerald);">
-        <strong style="color:var(--emerald)">✓ ${esc(t("strong_title"))}</strong>
-        <ul style="margin:6px 0 0;padding-inline-start:18px;font-size:13px;">${strong}</ul>
-      </div>
-      <div class="lang-box" style="border-inline-start:3px solid var(--rose);">
-        <strong style="color:var(--rose)">⚑ ${esc(t("weak_title"))}</strong>
-        <ul style="margin:6px 0 0;padding-inline-start:18px;font-size:13px;">${weak}</ul>
-      </div>
-    </div>
-
-    <div class="playbook-box">
-      <strong style="color:var(--accent)">💡 ${ar ? "التلميحات التوجيهية وكيف تتفاعل مع المرشح" : "Coaching Hints & How to Interact"}</strong>
-      ${hints}
-      <div class="playbook-steps">${steps}</div>
-    </div>
-    `
-  );
-};
-
-window.markReviewed = async function (id) {
-  await api(`/api/questions/${encodeURIComponent(id)}/review`, { method: "POST" });
-  toast(`${id} marked as reviewed ✓`);
-  if (window.reloadQuestionBankTable) window.reloadQuestionBankTable();
-};
-
-window.retireQuestionById = async function (id) {
-  await api(`/api/questions/${encodeURIComponent(id)}`, { method: "DELETE" });
-  toast(`${id} soft-retired (past session snapshots preserved)`);
-  if (window.reloadQuestionBankTable) window.reloadQuestionBankTable();
-};
-
-window.runLiveBankValidation = async function () {
-  const rep = await api("/api/questions/validate");
-  const el = document.getElementById("qbValidationBanner");
-  el.innerHTML = `
-    <div class="alert-banner" style="border-inline-start-color:${rep.valid ? "var(--emerald)" : "var(--rose)"}">
-      <strong>Validator Result:</strong> ${rep.valid ? "✓ VALID (0 errors)" : `✕ ${rep.errors.length} error(s)`}
-      across ${rep.question_count} active questions · ${rep.warnings.length} progression/duplicate warning(s).
-      ${rep.errors.length ? `<ul>${rep.errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}
-    </div>`;
-};
-
 window.openQuestionEditorModal = async function (questionId) {
   await bootstrapReferenceData();
   let q = {
-    id: "JAVA-NEW-L2-01",
-    topic: "java-core",
-    subtopic: "concurrency",
-    level: 2,
-    type: "scenario",
-    roles: ["backend", "senior", "lead", "architect"],
-    status: "draft",
-    needs_verification: false,
-    ar_needs_review: false,
-    source: "custom",
-    en: { question: "", scenario: "" },
-    ar: { question: "", scenario: "" },
-    knowledge_points: [{ id: "kp-mechanism", text: "" }],
-    strong_indicators: [""],
-    weak_indicators: [""],
-    misconceptions: [],
-    twist_probe: { en: "", ar: "" },
-    hints: { en: [], ar: [] },
-    links: { easier: [], harder: [], followups: [], alternative: [] },
-    evaluation_criteria: [],
+    id: "JAVA-NEW-L2-01", topic: "java-core", subtopic: "concurrency", level: 2, type: "scenario",
+    roles: ["backend", "senior", "lead", "architect"], status: "draft", needs_verification: false, ar_needs_review: false, source: "custom",
+    en: { question: "", scenario: "" }, ar: { question: "", scenario: "" },
+    knowledge_points: [{ id: "kp-mechanism", text: "" }], strong_indicators: [""], weak_indicators: [""],
+    misconceptions: [], twist_probe: { en: "", ar: "" }, hints: { en: [""], ar: [""] },
+    links: { easier: [], harder: [], followups: [], alternative: [] }, evaluation_criteria: [""],
   };
-  if (questionId) {
-    q = await api(`/api/questions/${encodeURIComponent(questionId)}`);
-  }
+  if (questionId) q = await api(`/api/questions/${encodeURIComponent(questionId)}`);
 
-  const topicOpts = state.topics
-    .map((tp) => `<option value="${esc(tp.slug)}" ${tp.slug === q.topic ? "selected" : ""}>${esc(tp.slug)}</option>`)
-    .join("");
-
+  const topicOpts = state.topics.map((tp) => `<option value="${esc(tp.slug)}" ${tp.slug === q.topic ? "selected" : ""}>${esc(tp.slug)}</option>`).join("");
   openModal(
-    questionId ? `Edit Question ${q.id} (Creates Immutable New Version)` : "Author New Bilingual Question",
+    questionId ? `Edit ${q.id} (Creates New Immutable Version)` : "Author New Bilingual Question",
     `
     <div class="grid-2">
-      <div class="form-group">
-        <label class="form-label">Question ID (Stable)</label>
-        <input class="input" id="qeId" value="${esc(q.id)}" ${questionId ? "readonly" : ""} />
+      <div class="form-group"><label class="form-label">Question ID</label><input class="input" id="qeId" value="${esc(q.id)}" ${questionId ? "readonly" : ""} /></div>
+      <div class="grid-2">
+        <div class="form-group"><label class="form-label">Topic</label><select class="select" id="qeTopic">${topicOpts}</select></div>
+        <div class="form-group"><label class="form-label">Subtopic</label><input class="input" id="qeSubtopic" value="${esc(q.subtopic)}" /></div>
       </div>
       <div class="grid-2">
-        <div class="form-group">
-          <label class="form-label">Topic</label>
-          <select class="select" id="qeTopic">${topicOpts}</select>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Subtopic Slug</label>
-          <input class="input" id="qeSubtopic" value="${esc(q.subtopic)}" />
-        </div>
+        <div class="form-group"><label class="form-label">Level (1–5)</label><input type="number" min="1" max="5" class="input" id="qeLevel" value="${q.level}" /></div>
+        <div class="form-group"><label class="form-label">Type</label><select class="select" id="qeType">${["scenario","troubleshooting","code-reading","trade-off","failure-mode","teach-back","experience","staged-incident"].map(tp => `<option value="${tp}" ${q.type===tp?"selected":""}>${tp}</option>`).join("")}</select></div>
       </div>
       <div class="grid-2">
-        <div class="form-group">
-          <label class="form-label">Level (1–5)</label>
-          <input type="number" min="1" max="5" class="input" id="qeLevel" value="${q.level}" />
-        </div>
-        <div class="form-group">
-          <label class="form-label">Question Type</label>
-          <select class="select" id="qeType">
-            ${["scenario", "troubleshooting", "code-reading", "trade-off", "failure-mode", "teach-back", "experience", "staged-incident"]
-              .map((tp) => `<option value="${tp}" ${q.type === tp ? "selected" : ""}>${tp}</option>`)
-              .join("")}
-          </select>
-        </div>
-      </div>
-      <div class="grid-2">
-        <div class="form-group">
-          <label class="form-label">Easier Links (comma IDs)</label>
-          <input class="input" id="qeEasier" value="${esc((q.links?.easier || []).join(", "))}" />
-        </div>
-        <div class="form-group">
-          <label class="form-label">Harder Links (comma IDs)</label>
-          <input class="input" id="qeHarder" value="${esc((q.links?.harder || []).join(", "))}" />
-        </div>
+        <div class="form-group"><label class="form-label">Easier Links</label><input class="input" id="qeEasier" value="${esc((q.links?.easier||[]).join(", "))}" /></div>
+        <div class="form-group"><label class="form-label">Harder Links</label><input class="input" id="qeHarder" value="${esc((q.links?.harder||[]).join(", "))}" /></div>
       </div>
     </div>
-
-    <!-- Side by Side EN & AR Authoring -->
     <div class="grid-2">
       <div class="lang-box" lang="en" dir="ltr">
-        <span class="lang-tag">English Version (LTR)</span>
-        <div class="form-group">
-          <label class="form-label">Scenario Context (EN)</label>
-          <input class="input" id="qeEnScen" value="${esc(q.en.scenario)}" />
-        </div>
-        <div class="form-group">
-          <label class="form-label">Situation Question (EN — No 'What is X' on L2+)</label>
-          <textarea class="textarea" id="qeEnQ">${esc(q.en.question)}</textarea>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Twist Probe (EN — Mandatory L2+)</label>
-          <textarea class="textarea" id="qeEnTwist">${esc(q.twist_probe?.en || "")}</textarea>
-        </div>
+        <span class="lang-tag">English</span>
+        <div class="form-group"><label class="form-label">Question (EN)</label><textarea class="textarea" id="qeEnQ">${esc(q.en.question)}</textarea></div>
+        <div class="form-group"><label class="form-label">Twist Probe (EN)</label><textarea class="textarea" id="qeEnTwist">${esc(q.twist_probe?.en||"")}</textarea></div>
+        <div class="form-group"><label class="form-label">Coaching Hints (EN · 1 per line)</label><textarea class="textarea" id="qeHintsEn">${esc((q.hints?.en||[]).join("\n"))}</textarea></div>
       </div>
-
       <div class="lang-box" lang="ar" dir="rtl">
-        <span class="lang-tag">النسخة العربية (RTL)</span>
-        <div class="form-group">
-          <label class="form-label">السيناريو (عربي)</label>
-          <input class="input" id="qeArScen" value="${esc(q.ar.scenario)}" />
-        </div>
-        <div class="form-group">
-          <label class="form-label">نص السؤال الموقفي (عربي)</label>
-          <textarea class="textarea" id="qeArQ">${esc(q.ar.question)}</textarea>
-        </div>
-        <div class="form-group">
-          <label class="form-label">سؤال الالتفاف Twist (عربي — إلزامي لمستوى 2+)</label>
-          <textarea class="textarea" id="qeArTwist">${esc(q.twist_probe?.ar || "")}</textarea>
-        </div>
+        <span class="lang-tag">العربية</span>
+        <div class="form-group"><label class="form-label">نص السؤال (عربي)</label><textarea class="textarea" id="qeArQ">${esc(q.ar.question)}</textarea></div>
+        <div class="form-group"><label class="form-label">سؤال Twist (عربي)</label><textarea class="textarea" id="qeArTwist">${esc(q.twist_probe?.ar||"")}</textarea></div>
+        <div class="form-group"><label class="form-label">التلميحات (عربي · سطر لكل تلميح)</label><textarea class="textarea" id="qeHintsAr">${esc((q.hints?.ar||[]).join("\n"))}</textarea></div>
       </div>
     </div>
-
-    <div class="form-group" style="margin-top:12px;">
-      <label class="form-label">Knowledge Points (One per line: <code>kp-id: description</code>)</label>
-      <textarea class="textarea" id="qeKps">${esc((q.knowledge_points || []).map((k) => `${k.id}: ${k.text}`).join("\n"))}</textarea>
-    </div>
-
+    <div class="form-group" style="margin-top:10px;"><label class="form-label">Expected Answer Key / Knowledge Points (<code>kp-id: text</code>)</label><textarea class="textarea" id="qeKps">${esc((q.knowledge_points||[]).map(k=>`${k.id}: ${k.text}`).join("\n"))}</textarea></div>
+    <div class="form-group"><label class="form-label">Expected Twist Answer &amp; Evaluation Criteria</label><textarea class="textarea" id="qeCriteria">${esc((q.evaluation_criteria||[]).join("\n"))}</textarea></div>
     <div class="grid-2">
-      <div class="form-group">
-        <label class="form-label">Strong Understanding Indicators (One per line)</label>
-        <textarea class="textarea" id="qeStrong">${esc((q.strong_indicators || []).join("\n"))}</textarea>
-      </div>
-      <div class="form-group">
-        <label class="form-label">Weak / Memorization Red Flags (One per line)</label>
-        <textarea class="textarea" id="qeWeak">${esc((q.weak_indicators || []).join("\n"))}</textarea>
-      </div>
+      <div class="form-group"><label class="form-label">Strong Indicators</label><textarea class="textarea" id="qeStrong">${esc((q.strong_indicators||[]).join("\n"))}</textarea></div>
+      <div class="form-group"><label class="form-label">Red Flags / Weak Indicators</label><textarea class="textarea" id="qeWeak">${esc((q.weak_indicators||[]).join("\n"))}</textarea></div>
     </div>
-
-    <div class="grid-2">
-      <div class="form-group">
-        <label class="form-label">Interviewer Coaching Hints (EN — One per line)</label>
-        <textarea class="textarea" id="qeHintsEn">${esc((q.hints?.en || []).join("\n"))}</textarea>
-      </div>
-      <div class="form-group">
-        <label class="form-label">تلميحات المحاور للمرشح (AR — سطر لكل تلميح)</label>
-        <textarea class="textarea" id="qeHintsAr" dir="rtl">${esc((q.hints?.ar || []).join("\n"))}</textarea>
-      </div>
-    </div>
-
-    <div class="form-group">
-      <label class="form-label">Expected Twist Answer &amp; Evaluation Criteria (One per line)</label>
-      <textarea class="textarea" id="qeCriteria">${esc((q.evaluation_criteria || []).join("\n"))}</textarea>
-    </div>
-
-    <div style="display:flex;gap:16px;margin-bottom:14px;">
-      <label><input type="checkbox" id="qeNeedsVer" ${q.needs_verification ? "checked" : ""}/> Needs Fact Verification</label>
-      <label><input type="checkbox" id="qeArRev" ${q.ar_needs_review ? "checked" : ""}/> Arabic Needs Review</label>
-    </div>
-
-    <button class="btn btn-primary" id="qeSaveBtn">Validate &amp; Save Question Version</button>
+    <button class="btn btn-primary" id="qeSaveBtn">Validate &amp; Save</button>
     `
   );
 
   document.getElementById("qeSaveBtn").addEventListener("click", async () => {
-    const lines = (id) =>
-      document
-        .getElementById(id)
-        .value.split("\n")
-        .map((s) => s.trim())
-        .filter(Boolean);
-    const commas = (id) =>
-      document
-        .getElementById(id)
-        .value.split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-
+    const lines = (id) => document.getElementById(id).value.split("\n").map(s=>s.trim()).filter(Boolean);
+    const commas = (id) => document.getElementById(id).value.split(",").map(s=>s.trim()).filter(Boolean);
     const kps = lines("qeKps").map((line, i) => {
       const idx = line.indexOf(":");
-      if (idx > 0) {
-        return { id: line.slice(0, idx).trim(), text: line.slice(idx + 1).trim() };
-      }
-      return { id: `kp-${i + 1}`, text: line };
+      return idx > 0 ? { id: line.slice(0, idx).trim(), text: line.slice(idx + 1).trim() } : { id: `kp-${i+1}`, text: line };
     });
-
     const payload = Object.assign({}, q, {
       id: document.getElementById("qeId").value.trim(),
       topic: document.getElementById("qeTopic").value,
       subtopic: document.getElementById("qeSubtopic").value.trim(),
       level: Number(document.getElementById("qeLevel").value || 2),
       type: document.getElementById("qeType").value,
-      needs_verification: document.getElementById("qeNeedsVer").checked,
-      ar_needs_review: document.getElementById("qeArRev").checked,
-      en: {
-        scenario: document.getElementById("qeEnScen").value.trim(),
-        question: document.getElementById("qeEnQ").value.trim(),
-      },
-      ar: {
-        scenario: document.getElementById("qeArScen").value.trim(),
-        question: document.getElementById("qeArQ").value.trim(),
-      },
-      twist_probe: {
-        en: document.getElementById("qeEnTwist").value.trim(),
-        ar: document.getElementById("qeArTwist").value.trim(),
-      },
+      en: { scenario: q.en.scenario || "", question: document.getElementById("qeEnQ").value.trim() },
+      ar: { scenario: q.ar.scenario || "", question: document.getElementById("qeArQ").value.trim() },
+      twist_probe: { en: document.getElementById("qeEnTwist").value.trim(), ar: document.getElementById("qeArTwist").value.trim() },
+      hints: { en: lines("qeHintsEn"), ar: lines("qeHintsAr") },
       knowledge_points: kps,
+      evaluation_criteria: lines("qeCriteria"),
       strong_indicators: lines("qeStrong"),
       weak_indicators: lines("qeWeak"),
-      hints: {
-        en: lines("qeHintsEn"),
-        ar: lines("qeHintsAr"),
-      },
-      evaluation_criteria: lines("qeCriteria"),
-      links: {
-        easier: commas("qeEasier"),
-        harder: commas("qeHarder"),
-        followups: q.links?.followups || [],
-        alternative: q.links?.alternative || [],
-      },
+      links: { easier: commas("qeEasier"), harder: commas("qeHarder"), followups: q.links?.followups || [], alternative: q.links?.alternative || [] },
     });
-
     try {
-      if (questionId) {
-        await api(`/api/questions/${encodeURIComponent(questionId)}`, {
-          method: "PUT",
-          body: JSON.stringify(payload),
-        });
-      } else {
-        await api("/api/questions", { method: "POST", body: JSON.stringify(payload) });
-      }
+      if (questionId) await api(`/api/questions/${encodeURIComponent(questionId)}`, { method: "PUT", body: JSON.stringify(payload) });
+      else await api("/api/questions", { method: "POST", body: JSON.stringify(payload) });
       closeModal();
-      toast("Question validated & saved ✓");
+      toast("Question saved ✓");
       if (window.reloadQuestionBankTable) window.reloadQuestionBankTable();
     } catch (err) {
       toast(err.message);
@@ -2194,18 +2428,8 @@ window.openImportBankModal = function () {
   openModal(
     "Import Question Bank (YAML / JSON / CSV)",
     `
-    <div class="form-group">
-      <label class="form-label">Format</label>
-      <select class="select" id="impFmt">
-        <option value="yaml">YAML</option>
-        <option value="json">JSON</option>
-        <option value="csv">CSV</option>
-      </select>
-    </div>
-    <div class="form-group">
-      <label class="form-label">Paste Bank Content (Validated by Graph &amp; Schema Validator)</label>
-      <textarea class="textarea" id="impContent" style="min-height:220px;font-family:monospace;"></textarea>
-    </div>
+    <div class="form-group"><label class="form-label">Format</label><select class="select" id="impFmt"><option value="yaml">YAML</option><option value="json">JSON</option><option value="csv">CSV</option></select></div>
+    <div class="form-group"><label class="form-label">Content</label><textarea class="textarea" id="impContent" style="min-height:200px;font-family:monospace;"></textarea></div>
     <button class="btn btn-primary" id="impRunBtn">Validate &amp; Import</button>
     `
   );
@@ -2213,10 +2437,7 @@ window.openImportBankModal = function () {
     try {
       const res = await api("/api/questions/import", {
         method: "POST",
-        body: JSON.stringify({
-          format: document.getElementById("impFmt").value,
-          content: document.getElementById("impContent").value,
-        }),
+        body: JSON.stringify({ format: document.getElementById("impFmt").value, content: document.getElementById("impContent").value }),
       });
       closeModal();
       toast(`Imported ${res.imported} question(s) ✓`);
@@ -2228,325 +2449,7 @@ window.openImportBankModal = function () {
 };
 
 /* ==========================================================================
-   5. TOPICS & CATEGORIES SCREEN
-   ========================================================================== */
-async function renderTopicsScreen() {
-  await bootstrapReferenceData();
-  const box = document.getElementById("viewContainer");
-
-  const cards = state.topics
-    .map((tp) => {
-      const subs = tp.subtopics
-        .map(
-          (st) =>
-            `<span class="badge badge-medium" style="margin:3px;">${esc(state.uiLang === "ar" ? st.name_ar : st.name_en)} (${st.question_count})</span>`
-        )
-        .join("");
-      return `
-        <div class="panel">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-            <strong>${esc(state.uiLang === "ar" ? tp.name_ar : tp.name_en)}</strong>
-            <span class="badge badge-level">${tp.question_count} Questions</span>
-          </div>
-          <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">
-            Slug: <code dir="ltr">${esc(tp.slug)}</code> · Category: ${esc(tp.category)} ${tp.is_optional ? "· Optional Module" : ""}
-          </div>
-          <div style="margin-bottom:12px;">${subs}</div>
-          <button class="btn btn-sm btn-ghost" onclick="navigate('bank', {topic:'${esc(tp.slug)}'})">
-            ${state.uiLang === "ar" ? "عرض أسئلة الموضوع ←" : "Browse Questions →"}
-          </button>
-        </div>`;
-    })
-    .join("");
-
-  box.innerHTML = `
-    <div class="panel" style="margin-bottom:20px;">
-      <div class="panel-header">
-        <h2 class="panel-title">${state.uiLang === "ar" ? "إضافة موضوع مخصص جديد" : "Add Custom Topic & Subtopic"}</h2>
-      </div>
-      <div class="filter-bar">
-        <input class="input" id="ntSlug" placeholder="slug (e.g. graphql)" />
-        <input class="input" id="ntEn" placeholder="English Name" />
-        <input class="input" id="ntAr" dir="rtl" placeholder="الاسم بالعربية" />
-        <button class="btn btn-primary" id="ntAddBtn" style="flex:0 0 auto;">+ Add Topic</button>
-      </div>
-    </div>
-    <div class="grid-2">${cards}</div>
-  `;
-
-  document.getElementById("ntAddBtn").addEventListener("click", async () => {
-    try {
-      const res = await api("/api/topics", {
-        method: "POST",
-        body: JSON.stringify({
-          slug: document.getElementById("ntSlug").value,
-          name_en: document.getElementById("ntEn").value,
-          name_ar: document.getElementById("ntAr").value,
-        }),
-      });
-      await api(`/api/topics/${res.slug}/subtopics`, {
-        method: "POST",
-        body: JSON.stringify({ slug: "general", name_en: "General", name_ar: "عام" }),
-      });
-      toast("Custom topic created ✓");
-      renderTopicsScreen();
-    } catch (err) {
-      toast(err.message);
-    }
-  });
-}
-
-/* ==========================================================================
-   6. CANDIDATE HISTORY & PRIVACY GUARDRAIL DELETE
-   ========================================================================== */
-async function renderCandidatesScreen() {
-  const candidates = await api("/api/candidates");
-  const box = document.getElementById("viewContainer");
-
-  const rows = candidates
-    .map(
-      (c) => `
-      <tr>
-        <td><strong>${esc(c.display_name)}</strong></td>
-        <td><span class="badge badge-level">${esc(c.target_role)}</span></td>
-        <td>${c.years_experience ?? "—"}</td>
-        <td><code dir="ltr">${esc(c.reference_code || "—")}</code></td>
-        <td>${c.session_count}</td>
-        <td>${esc(c.created_at)}</td>
-        <td>
-          <button class="btn btn-sm btn-danger" onclick="deleteCandidateCascade('${esc(c.id)}')">
-            Delete Candidate &amp; Data
-          </button>
-        </td>
-      </tr>`
-    )
-    .join("");
-
-  box.innerHTML = `
-    <div class="panel">
-      <div class="panel-header">
-        <h2 class="panel-title">${esc(t("nav_candidates"))}</h2>
-        <span style="font-size:12.5px;color:var(--text-secondary)">Fairness Guardrail: Zero demographic attributes collected · Full right-to-erasure supported</span>
-      </div>
-      ${
-        candidates.length === 0
-          ? "<p style='color:var(--text-secondary)'>No candidates recorded yet.</p>"
-          : `<table class="data-table">
-              <thead><tr><th>Name / Alias</th><th>Target Role</th><th>Years Exp</th><th>Ref</th><th>Sessions</th><th>Created</th><th>Privacy</th></tr></thead>
-              <tbody>${rows}</tbody>
-            </table>`
-      }
-    </div>`;
-}
-
-window.deleteCandidateCascade = async function (id) {
-  await api(`/api/candidates/${encodeURIComponent(id)}`, { method: "DELETE" });
-  if (state.sessionDetail && state.sessionDetail.session.candidate_id === id) {
-    state.activeSessionId = null;
-    state.sessionDetail = null;
-    localStorage.removeItem("iq_active_session");
-  }
-  toast("Candidate and all associated sessions permanently deleted ✓");
-  renderCandidatesScreen();
-};
-
-/* ==========================================================================
-   7. INTERVIEW REPORTS & BILINGUAL EXPORTS (MD / HTML-PDF / JSON / CSV)
-   ========================================================================== */
-async function renderReportsScreen(selectedSessionId) {
-  const sessions = await api("/api/sessions");
-  const box = document.getElementById("viewContainer");
-
-  if (sessions.length === 0) {
-    box.innerHTML = `<div class="panel"><p>${esc(t("no_sessions"))}</p></div>`;
-    return;
-  }
-
-  const targetId = selectedSessionId || state.activeSessionId || sessions[0].id;
-  const rep = await api(`/api/sessions/${targetId}/report`);
-  const sc = rep.scores;
-
-  const sessionOpts = sessions
-    .map(
-      (s) =>
-        `<option value="${esc(s.id)}" ${s.id === targetId ? "selected" : ""}>
-          ${esc(s.candidate_name)} — ${esc(s.target_role.toUpperCase())} (${esc(s.started_at)})
-        </option>`
-    )
-    .join("");
-
-  const fmt = (v) =>
-    v !== null && v !== undefined
-      ? `<span class="ltr-num">${Number(v).toFixed(2)} / 6.00</span>`
-      : "—";
-  const ar = state.uiLang === "ar";
-  const divNotice = ar ? sc.feeling_divergence_notice_ar : sc.feeling_divergence_notice_en;
-  const alignNotice = ar ? sc.recommendation_alignment_notice_ar : sc.recommendation_alignment_notice_en;
-
-  const topicRows = sc.topic_summaries
-    .map((tp) => {
-      const pct = tp.mean_score !== null && tp.mean_score !== undefined ? Math.min(100, Math.round((tp.mean_score / 6) * 100)) : 0;
-      return `
-      <tr>
-        <td>
-          <strong>${esc(ar ? tp.topic_name_ar : tp.topic_name_en)}</strong>
-          ${tp.answer_count > 0 ? `<div class="meter-track"><div class="meter-fill" style="width:${pct}%"></div></div>` : ""}
-        </td>
-        <td>${tp.answer_count}</td>
-        <td><strong>${fmt(tp.mean_score)}</strong></td>
-        <td><span class="badge badge-level">L${tp.ceiling_level}</span></td>
-        <td><span class="badge badge-${esc(tp.confidence)}">${esc(tp.confidence.toUpperCase())}</span></td>
-        <td>${esc(ar ? tp.confidence_reason_ar : tp.confidence_reason_en)}</td>
-      </tr>`;
-    })
-    .join("");
-
-  const evidenceList = (items, emptyMsg) =>
-    items.length === 0
-      ? `<li style="color:var(--text-secondary)">${esc(emptyMsg)}</li>`
-      : items
-          .map(
-            (e) =>
-              `<li><code dir="ltr">${esc(e.question_id)}</code> (L${e.level}, Score ${e.score}/6): ${esc(ar ? e.summary_ar : e.summary_en)} ${e.notes ? `— <em>${esc(e.notes)}</em>` : ""}</li>`
-          )
-          .join("");
-
-  box.innerHTML = `
-    <div class="panel" style="margin-bottom:18px;">
-      <div class="panel-header">
-        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-          <h2 class="panel-title">${esc(t("nav_reports"))}</h2>
-          <select class="select" id="repSessionSel" style="width:auto;min-width:280px;">${sessionOpts}</select>
-        </div>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;">
-          <a class="btn btn-sm btn-primary" href="/api/sessions/${esc(targetId)}/export?format=html&lang=en" target="_blank">🖨 HTML/PDF (EN)</a>
-          <a class="btn btn-sm btn-primary" href="/api/sessions/${esc(targetId)}/export?format=html&lang=ar" target="_blank">🖨 HTML/PDF (عربي)</a>
-          <a class="btn btn-sm" href="/api/sessions/${esc(targetId)}/export?format=md&lang=en" download>⬇ MD (EN)</a>
-          <a class="btn btn-sm" href="/api/sessions/${esc(targetId)}/export?format=md&lang=ar" download>⬇ MD (عربي)</a>
-          <a class="btn btn-sm" href="/api/sessions/${esc(targetId)}/export?format=json&lang=en" download>⬇ JSON</a>
-          <a class="btn btn-sm" href="/api/sessions/${esc(targetId)}/export?format=csv&lang=en" download>⬇ CSV</a>
-        </div>
-      </div>
-
-      ${divNotice ? `<div class="alert-banner">⚠ ${esc(divNotice)}</div>` : ""}
-      ${alignNotice ? `<div class="alert-banner">ℹ ${esc(alignNotice)}</div>` : ""}
-
-      <div class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-label">${ar ? "المعدل التقني العام" : "Technical Overall"}</div>
-          <div class="stat-value">${fmt(sc.technical_overall)}</div>
-          <div class="stat-sub">${ar ? "المواضيع التقنية الموزونة فقط" : "Weighted technical topics only"}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">${ar ? "فهم مجال العمل" : "Business Domain"}</div>
-          <div class="stat-value">${fmt(sc.business_understanding)}</div>
-          <div class="stat-sub">${ar ? "مستوى الثقة" : "Confidence"}: ${esc(sc.business_confidence)}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">${ar ? "تصميم الأنظمة والقيادة" : "System Design & Leadership"}</div>
-          <div class="stat-value" style="font-size:20px;">SD: ${fmt(sc.system_design)}<br/>Lead: ${fmt(sc.leadership)}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">${ar ? "التواصل (منفصل تماماً)" : "Communication (Isolated)"}</div>
-          <div class="stat-value">${fmt(sc.communication_separate)}</div>
-          <div class="stat-sub">${ar ? "انطباع المحاور" : "Feeling"}: <span class="ltr-num">${sc.feeling_score ? sc.feeling_score + " / 10" : "—"}</span></div>
-        </div>
-      </div>
-
-      <div class="lang-box" style="margin-bottom:18px;">
-        <div><strong>${ar ? "المستوى الوظيفي المقترح بالأدلة:" : "Rule-Based Recommended Role Level:"}</strong> <span class="badge badge-reviewed">${esc(sc.recommended_role_level)}</span> — ${esc(ar ? sc.recommended_role_evidence_ar : sc.recommended_role_evidence_en)}</div>
-        <div style="margin-top:6px;"><strong>${ar ? "القرار النهائي للمحاور:" : "Interviewer Final Recommendation:"}</strong> <span class="badge badge-level">${esc(rep.final_recommendation || "Pending Wrap-Up")}</span> — ${esc(rep.final_rationale || "—")}</div>
-      </div>
-
-      <h3>${ar ? "درجات المواضيع وسقف المستوى والثقة" : "Topic Scores, Ceilings & Confidence"}</h3>
-      <div class="table-scroll">
-        <table class="data-table" style="margin-bottom:20px;">
-          <thead><tr><th>${ar ? "الموضوع" : "Topic"}</th><th>${ar ? "الأسئلة" : "Answers"}</th><th>${ar ? "المعدل" : "Mean"}</th><th>${ar ? "السقف" : "Ceiling"}</th><th>${ar ? "الثقة" : "Confidence"}</th><th>${ar ? "السبب" : "Reason"}</th></tr></thead>
-          <tbody>${topicRows}</tbody>
-        </table>
-      </div>
-
-      <div class="grid-2">
-        <div class="lang-box" style="border-inline-start:3px solid var(--emerald);">
-          <strong>✓ ${ar ? "نقاط القوة المرتبطة بالأدلة" : "Strong Areas (Evidence-Linked)"}</strong>
-          <ul>${evidenceList(sc.strong_areas, ar ? "لا توجد إجابات قوية مسجلة بعد." : "No strong/expert answers recorded yet.")}</ul>
-        </div>
-        <div class="lang-box" style="border-inline-start:3px solid var(--rose);">
-          <strong>⚑ ${ar ? "اشتباه الحفظ النظري وفشل الـ Twist" : "Suspected Memorized Answers & Failed Twists"}</strong>
-          <ul>${evidenceList(sc.memorized_suspects, ar ? "لا يوجد أي اشتباه حفظ نظري." : "Zero memorization flags triggered.")}</ul>
-        </div>
-        <div class="lang-box">
-          <strong>${ar ? "الفجوات المعرفية" : "Knowledge Gaps"}</strong>
-          <ul>${evidenceList(sc.knowledge_gaps, ar ? "لا توجد نقاط معرفة فائتة." : "No missed knowledge points recorded.")}</ul>
-        </div>
-        <div class="lang-box">
-          <strong>${ar ? "جوانب تحتاج إلى تحقق إضافي" : "Areas Requiring Further Verification"}</strong>
-          <ul>${
-            sc.needs_further_verification.length
-              ? sc.needs_further_verification.map((x) => `<li>${esc(x)}</li>`).join("")
-              : `<li>${ar ? "تغطية المواضيع المقيّمة كافية." : "All assessed topics have adequate confidence."}</li>`
-          }</ul>
-        </div>
-      </div>
-    </div>
-  `;
-
-  document.getElementById("repSessionSel").addEventListener("change", (e) => {
-    renderReportsScreen(e.target.value);
-  });
-}
-
-/* ==========================================================================
-   8. SETTINGS & TRANSPARENT SCORING FORMULAS
-   ========================================================================== */
-async function renderSettingsScreen() {
-  const data = await api("/api/settings");
-  const box = document.getElementById("viewContainer");
-
-  const inputs = Object.entries(data.settings)
-    .map(
-      ([k, v]) => `
-      <div class="form-group">
-        <label class="form-label"><code dir="ltr">${esc(k)}</code></label>
-        <input class="input setting-inp" data-key="${esc(k)}" value="${esc(v)}" />
-      </div>`
-    )
-    .join("");
-
-  const formulas = Object.entries(data.formulas)
-    .map(([k, v]) => `<div class="lang-box" style="margin-bottom:10px;"><strong><code dir="ltr">${esc(k)}</code></strong><p style="margin:6px 0 0;font-size:13px;">${esc(v)}</p></div>`)
-    .join("");
-
-  box.innerHTML = `
-    <div class="grid-2">
-      <div class="panel">
-        <div class="panel-header">
-          <h2 class="panel-title">Configurable Thresholds &amp; Role Bars</h2>
-          <button class="btn btn-primary btn-sm" id="saveSettingsBtn">Save Settings</button>
-        </div>
-        <div class="grid-2">${inputs}</div>
-      </div>
-      <div class="panel">
-        <div class="panel-header">
-          <h2 class="panel-title">Transparent Scoring &amp; Fairness Formulas</h2>
-        </div>
-        ${formulas}
-      </div>
-    </div>
-  `;
-
-  document.getElementById("saveSettingsBtn").addEventListener("click", async () => {
-    const map = {};
-    document.querySelectorAll(".setting-inp").forEach((el) => {
-      map[el.getAttribute("data-key")] = el.value.trim();
-    });
-    await api("/api/settings", { method: "PUT", body: JSON.stringify(map) });
-    toast("Settings updated ✓");
-  });
-}
-
-/* ==========================================================================
-   GLOBAL EVENT LISTENERS & KEYBOARD SHORTCUTS
+   GLOBAL INITIALIZATION & KEYBOARD SHORTCUTS
    ========================================================================== */
 document.addEventListener("DOMContentLoaded", async () => {
   applyLocaleAndTheme();
@@ -2560,20 +2463,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("sidebar").classList.toggle("open");
   });
 
-  document.querySelectorAll("[data-qmode]").forEach((btn) => {
+  // Single unified language switcher
+  document.querySelectorAll("[data-langmode]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.qMode = btn.getAttribute("data-qmode");
-      localStorage.setItem("iq_q_mode", state.qMode);
+      state.langMode = btn.getAttribute("data-langmode");
+      localStorage.setItem("iq_lang_mode", state.langMode);
       applyLocaleAndTheme();
-      if (state.currentView === "active" && state.sessionDetail) paintCockpit();
+      navigate(state.currentView);
     });
-  });
-
-  document.getElementById("uiLangToggle").addEventListener("click", () => {
-    state.uiLang = state.uiLang === "en" ? "ar" : "en";
-    localStorage.setItem("iq_ui_lang", state.uiLang);
-    applyLocaleAndTheme();
-    navigate(state.currentView);
   });
 
   document.getElementById("themeToggle").addEventListener("click", () => {
@@ -2582,37 +2479,27 @@ document.addEventListener("DOMContentLoaded", async () => {
     applyLocaleAndTheme();
   });
 
-  document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
   document.getElementById("modalBackdrop").addEventListener("click", (e) => {
     if (e.target.id === "modalBackdrop") closeModal();
   });
 
-  document.getElementById("closeCandidateView").addEventListener("click", () => {
-    document.getElementById("candidateOverlay").classList.add("hidden");
-  });
+  document.addEventListener("click", () => closeAllMenus());
 
-  document.getElementById("candLangToggle").addEventListener("click", () => {
-    const order = ["both", "en", "ar"];
-    state.candLang = order[(order.indexOf(state.candLang) + 1) % order.length];
-    renderCandidateOverlayContent();
-  });
-
-  // Keyboard shortcuts: Esc closes overlays; keys 1..6 set score in Active Cockpit when not typing in input
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      document.getElementById("candidateOverlay").classList.add("hidden");
       closeModal();
+      closeAllMenus();
       return;
     }
     const tag = (e.target && e.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (state.currentView === "active" && state.evalDraft && /^[1-6]$/.test(e.key)) {
       syncDraftFromDom();
+      state.evalDraft.is_skipped = false;
       state.evalDraft.score = Number(e.key);
-      paintCockpit();
-      toast(`Score shortcut: ${e.key}/6`);
+      paintFocusCockpit();
     }
   });
 
-  navigate("dashboard");
+  navigate("today");
 });
