@@ -1496,6 +1496,207 @@ code {
   box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.18);
 }
 
+/* ==========================================================================
+   SINGLE-FOCUS ZEN INTERVIEW COCKPIT (Zero-Scroll Live Interview Mode)
+   ========================================================================== */
+body.zen-interview .sidebar,
+body.zen-interview .topbar {
+  display: none !important;
+}
+
+body.zen-interview .app-shell {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+body.zen-interview .content-area {
+  padding: 0;
+  max-width: none;
+}
+
+.zen-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding-block-end: 82px; /* room for fixed bottom score bar */
+}
+
+.zen-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: var(--bg-glass);
+  backdrop-filter: blur(12px);
+  border-block-end: 1px solid var(--border-subtle);
+  padding: 10px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.zen-main {
+  max-width: 920px;
+  width: 100%;
+  margin-inline: auto;
+  padding: 22px 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.zen-question-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 20px 24px;
+  box-shadow: var(--shadow-card);
+}
+
+.zen-question-text {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.65;
+  margin: 0;
+}
+
+.zen-question-text[lang="ar"] {
+  font-size: 19px;
+  line-height: 1.8;
+}
+
+.zen-listen-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 16px 20px;
+}
+
+.zen-kp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-block: 10px 4px;
+}
+
+.zen-kp-item {
+  appearance: none;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 9px;
+  cursor: pointer;
+  text-align: start;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  font-size: 13.8px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.zen-kp-item:hover {
+  border-color: var(--accent);
+}
+
+.zen-kp-box {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1.5px solid var(--border-strong);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 800;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.zen-kp-item.kp-hit {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: var(--emerald-soft);
+}
+.zen-kp-item.kp-hit .zen-kp-box {
+  background: var(--emerald);
+  border-color: var(--emerald);
+  color: #fff;
+}
+
+.zen-kp-item.kp-partial {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: var(--amber-soft);
+}
+.zen-kp-item.kp-partial .zen-kp-box {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #090d16;
+}
+
+.zen-kp-item.kp-missed {
+  border-color: rgba(244, 63, 94, 0.45);
+  background: var(--rose-soft);
+}
+.zen-kp-item.kp-missed .zen-kp-box {
+  background: var(--rose);
+  border-color: var(--rose);
+  color: #fff;
+}
+
+.zen-note-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 8px 14px;
+}
+
+.zen-note-input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+/* Fixed Always-Visible Bottom Scoring & Branching Bar */
+.zen-bottom-bar {
+  position: fixed;
+  inset-block-end: 0;
+  inset-inline: 0;
+  z-index: 50;
+  background: var(--bg-surface);
+  border-block-start: 1px solid var(--border-strong);
+  box-shadow: 0 -10px 30px rgba(2, 6, 23, 0.35);
+  padding: 11px 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.zen-score-cluster {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.zen-score-nums {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.zen-score-nums .score-pill {
+  width: 38px;
+  padding: 7px 0;
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1180px) {
   .focus-grid,

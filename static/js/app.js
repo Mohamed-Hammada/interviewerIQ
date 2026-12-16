@@ -19,7 +19,8 @@ const state = {
   timerHandle: null,
   autosaveHandle: null,
   evalDraft: null,
-  cheatTab: "answer", // answer | hints
+  cockpitPromptLang: null, // 'en' | 'ar' (one language at a time for interviewer)
+  zenDrawer: null, // null | 'answer' | 'hints'
   selectedLibraryId: null,
   interviewsTab: "candidates", // candidates | reports
   selectedCandidateId: null,
@@ -150,6 +151,7 @@ function closeAllMenus() {
 function navigate(view, params = {}) {
   closeAllMenus();
   state.currentView = view;
+  document.body.classList.toggle("zen-interview", view === "active");
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("active", b.getAttribute("data-view") === view);
   });
@@ -668,116 +670,351 @@ function paintFocusCockpit() {
   const curSq = d.questions[state.activeSqIndex] || null;
   initEvalDraftForQuestion(curSq);
 
-  // Count asked questions per topic for clean "Spring 2/4" progress rail
-  const askedCountByTopic = {};
+  const promptLang = state.cockpitPromptLang || (ar ? "ar" : "en");
+  const askedByTopic = {};
   d.questions.forEach((q) => {
-    askedCountByTopic[q.topic_slug] = (askedCountByTopic[q.topic_slug] || 0) + 1;
+    askedByTopic[q.topic_slug] = (askedByTopic[q.topic_slug] || 0) + 1;
   });
 
-  const topicsRail = d.topics
+  const coveredCount = d.topics.filter((tp) => (askedByTopic[tp.topic_slug] || 0) > 0).length;
+  const curTopicObj = d.topics.find((tp) => tp.topic_slug === d.current_topic_slug) || d.topics[0];
+  const curTopicLabel = curTopicObj ? (ar ? curTopicObj.name_ar : curTopicObj.name_en) : d.current_topic_slug;
+
+  const topicMenuItems = d.topics
     .map((tp) => {
-      const cnt = askedCountByTopic[tp.topic_slug] || 0;
+      const cnt = askedByTopic[tp.topic_slug] || 0;
       const isCur = tp.topic_slug === d.current_topic_slug;
-      const isDone = tp.status === "closed";
       return `
-        <button class="rail-topic-btn ${isCur ? "current" : ""} ${isDone ? "done" : ""}"
-                onclick="switchTopicCursor('${esc(tp.topic_slug)}')">
-          <span style="display:flex;align-items:center;gap:8px;min-width:0;">
-            <span class="rail-dot"></span>
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ar ? tp.name_ar : tp.name_en)}</span>
-          </span>
-          <span class="ltr-num" style="font-size:11.5px;color:var(--text-muted);">${cnt} · L${tp.ceiling_level || tp.current_level}</span>
+        <button class="dropdown-item" style="${isCur ? "background:var(--accent-soft);color:var(--accent);" : ""}"
+                onclick="closeAllMenus(); switchTopicCursor('${esc(tp.topic_slug)}')">
+          <span>${isCur ? "● " : cnt > 0 ? "✓ " : "○ "}${esc(ar ? tp.name_ar : tp.name_en)}</span>
+          <span style="font-size:11.5px;color:var(--text-muted);">${cnt} Q${tp.ceiling_level ? ` · Ceil L${tp.ceiling_level}` : ""}</span>
         </button>`;
     })
     .join("");
 
-  const qHistoryChips = d.questions
+  const qHistoryItems = d.questions
     .map(
       (q, idx) => `
-      <button class="btn btn-sm ${idx === state.activeSqIndex ? "btn-primary" : "btn-ghost"}"
-              onclick="selectSessionQuestion(${idx})" title="${esc(q.question.id)}">
-        Q${idx + 1} ${q.evaluation ? (q.evaluation.outcome === "NO_ANSWER" ? "⏭" : `· ${q.evaluation.score}`) : "•"}
+      <button class="dropdown-item" style="${idx === state.activeSqIndex ? "background:var(--accent-soft);color:var(--accent);" : ""}"
+              onclick="closeAllMenus(); selectSessionQuestion(${idx})">
+        <span>Q${idx + 1}: <code dir="ltr">${esc(q.question.id)}</code></span>
+        <span>${q.evaluation ? (q.evaluation.outcome === "NO_ANSWER" ? "Skipped" : `${q.evaluation.score}/6`) : "Unrated"}</span>
       </button>`
     )
     .join("");
 
   const closeBanner =
     d.adaptive && d.adaptive.should_close_topic
-      ? `<div class="alert-banner" style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+      ? `<div class="alert-banner" style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:0;">
           <span>⚠ ${esc(ar ? d.adaptive.close_reason_ar : d.adaptive.close_reason_en)}</span>
           <button class="btn btn-sm" onclick="closeCurrentTopic('${esc(d.current_topic_slug)}')">${ar ? "إغلاق الموضوع" : "Close Topic"}</button>
         </div>`
       : "";
 
-  box.innerHTML = `
-    <!-- Clean Single-Line Focus Header -->
-    <div class="focus-header">
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-        <strong style="font-size:16.5px;">${esc(s.candidate_name)}</strong>
-        <span class="badge badge-level">${esc(s.target_role.toUpperCase())}</span>
-        <span class="timer-chip" id="liveTimerChip">${fmtClock(s.elapsed_sec)} / ${s.time_budget_min}:00</span>
-        ${
-          d.live_scores.technical_overall !== null
-            ? `<span class="badge badge-reviewed ltr-num">${d.live_scores.technical_overall.toFixed(2)} / 6</span>`
-            : ""
-        }
+  const q = curSq ? curSq.question : null;
+  const ed = state.evalDraft;
+  const easierId = q?.links?.easier?.[0] || null;
+  const harderId = q?.links?.harder?.[0] || null;
+  const topSug = d.adaptive?.suggestions?.[0] || null;
+
+  // Render Single-Focus Main Content
+  let mainBodyHtml = "";
+  if (!curSq || !q) {
+    mainBodyHtml = renderEmptyQuestionCard();
+  } else {
+    const qText = promptLang === "ar" ? q.ar.question : q.en.question;
+    const twistTxt = promptLang === "ar" ? (q.twist_probe?.ar || q.twist_probe?.en || "") : (q.twist_probe?.en || "");
+    const kpItemsHtml = (q.knowledge_points || [])
+      .map((k) => {
+        const cur = (ed.kp_results.find((x) => x.kp_code === k.id) || { status: null }).status;
+        const cls = cur === "hit" ? "kp-hit" : cur === "partial" ? "kp-partial" : cur === "missed" ? "kp-missed" : "";
+        const sym = cur === "hit" ? "✓" : cur === "partial" ? "~" : cur === "missed" ? "✗" : "";
+        return `
+          <button type="button" class="zen-kp-item ${cls}" data-kp-cycle="${esc(k.id)}" title="${ar ? "اضغط: أصاب ✓ ← جزئي ~ ← فاته ✗" : "Tap to cycle: Hit ✓ → Partial ~ → Missed ✗"}">
+            <span class="zen-kp-box">${sym}</span>
+            <span>${formatCodeInline(k.text)}</span>
+          </button>`;
+      })
+      .join("");
+
+    // Staged Incident Progressive Clues (only shown for staged-incident questions)
+    let stagedHtml = "";
+    if (q.scenario_steps && q.scenario_steps.length > 0) {
+      const revealed = Math.max(1, curSq.revealed_steps || 1);
+      const stepsCards = q.scenario_steps
+        .slice(0, revealed)
+        .map((st, idx) => {
+          const noteVal = (curSq.step_notes && curSq.step_notes[idx]) || "";
+          return `
+            <div class="lang-box" style="margin-bottom:8px;border-inline-start:3px solid var(--rose);">
+              <strong>${esc(promptLang === "ar" ? st.title_ar : st.title_en)}</strong>
+              <p style="margin:4px 0;">${formatCodeInline(promptLang === "ar" ? st.clue_ar : st.clue_en)}</p>
+              <input class="input incident-step-note" data-step-idx="${idx}" placeholder="${ar ? "استنتاج المرشح..." : "Candidate inquiry & conclusion..."}" value="${esc(noteVal)}" style="margin-top:6px;" />
+            </div>`;
+        })
+        .join("");
+      stagedHtml = `
+        <div class="twist-box" style="margin:0;background:var(--rose-soft);border-color:rgba(244,63,94,0.35);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong>🚨 ${ar ? "أدلة الحادثة" : "Incident Clues"} (${revealed}/${q.scenario_steps.length})</strong>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-sm" onclick="saveIncidentSteps('${esc(curSq.session_question_id)}', ${revealed})">Save</button>
+              ${revealed < q.scenario_steps.length ? `<button class="btn btn-sm btn-primary" onclick="saveIncidentSteps('${esc(curSq.session_question_id)}', ${revealed + 1})">Reveal Clue ${revealed + 1}</button>` : ""}
+            </div>
+          </div>
+          ${stepsCards}
+        </div>`;
+    }
+
+    // Expandable Full Answer + Twist OR Hints & Playbook drawer
+    let drawerHtml = "";
+    if (state.zenDrawer === "answer") {
+      const critList = (q.evaluation_criteria || []).map((c) => `<li>${formatCodeInline(c)}</li>`).join("");
+      const strongList = (q.strong_indicators || []).map((x) => `<li>${formatCodeInline(x)}</li>`).join("");
+      const weakList = (q.weak_indicators || []).concat((q.misconceptions || []).map((m) => `Misconception: ${m}`)).map((x) => `<li>${formatCodeInline(x)}</li>`).join("");
+      drawerHtml = `
+        <div class="answer-key-box" style="margin:12px 0 0;">
+          ${
+            twistTxt
+              ? `<div style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px dashed var(--border-subtle);">
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                    <strong style="color:var(--amber);">⚡ ${ar ? "سؤال الالتفاف (What If / Twist):" : "What If (Twist Probe):"}</strong>
+                    <div style="display:flex;gap:8px;align-items:center;">
+                      <label style="font-size:12px;cursor:pointer;"><input type="checkbox" id="twistAskedChk" ${ed.twist_asked ? "checked" : ""} /> ${ar ? "طُرح" : "Asked"}</label>
+                      <select class="select" id="twistPassedSel" style="width:auto;padding:2px 8px;font-size:12px;">
+                        <option value="" ${ed.twist_passed === null ? "selected" : ""}>— Result —</option>
+                        <option value="true" ${ed.twist_passed === true ? "selected" : ""}>✓ Adapted</option>
+                        <option value="false" ${ed.twist_passed === false ? "selected" : ""}>✕ Broke</option>
+                      </select>
+                    </div>
+                  </div>
+                  <p style="margin:5px 0 0;font-size:13.8px;" dir="${promptLang === "ar" ? "rtl" : "ltr"}">${formatCodeInline(twistTxt)}</p>
+                </div>`
+              : ""
+          }
+          ${critList ? `<div style="font-size:12.5px;font-weight:700;color:var(--emerald);">${ar ? "إجابة الـ Twist ومعيار الاجتياز:" : "Expected Twist Answer & Passing Bar:"}</div><ul style="margin:4px 0 10px;padding-inline-start:18px;font-size:13px;">${critList}</ul>` : ""}
+          <div class="grid-2">
+            <div><strong style="color:var(--emerald);font-size:12.5px;">✓ ${esc(t("strong_title"))}</strong><ul style="margin:4px 0 0;padding-inline-start:18px;font-size:12.5px;">${strongList}</ul></div>
+            <div><strong style="color:var(--rose);font-size:12.5px;">⚑ ${esc(t("weak_title"))}</strong><ul style="margin:4px 0 0;padding-inline-start:18px;font-size:12.5px;">${weakList}</ul></div>
+          </div>
+        </div>`;
+    } else if (state.zenDrawer === "hints") {
+      const rawHints = promptLang === "ar" ? (q.hints?.ar?.length ? q.hints.ar : q.hints?.en || []) : (q.hints?.en?.length ? q.hints.en : q.hints?.ar || []);
+      const hintsHtml = rawHints
+        .map(
+          (h, i) => `
+          <div class="hint-row">
+            <div><strong>#${i + 1}:</strong> ${formatCodeInline(h)}</div>
+            <button type="button" class="btn btn-sm btn-ghost" onclick="recordHintUsed()">${ar ? "+1 تلميح" : "+1 Hint"}</button>
+          </div>`
+        )
+        .join("");
+      const pb = getInteractionPlaybook(q.type, ar)
+        .map((st) => `<div class="playbook-step"><strong>${esc(st.title)}</strong><div>${esc(st.body)}</div></div>`)
+        .join("");
+      drawerHtml = `
+        <div class="playbook-box" style="margin:12px 0 0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <strong style="color:var(--accent);">💡 ${ar ? "تلميحات التوجيه ودليل التفاعل" : "Coaching Hints & Interaction Playbook"}</strong>
+            <span class="badge badge-topic">${ar ? `تلميحات مستخدمة: ${ed.hints_used}` : `Hints Used: ${ed.hints_used}`}</span>
+          </div>
+          ${hintsHtml}
+          <div class="playbook-steps">${pb}</div>
+        </div>`;
+    }
+
+    mainBodyHtml = `
+      <!-- Full-Width Single-Language Question Card -->
+      <div class="zen-question-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+            <code dir="ltr" style="font-weight:800;">${esc(q.id)}</code>
+            <span class="badge badge-level">Level ${q.level}</span>
+            <span class="badge badge-draft">${esc(q.type)}</span>
+          </div>
+          <div class="segmented" role="group" aria-label="Question Language">
+            <button type="button" class="seg-btn ${promptLang === "en" ? "active" : ""}" onclick="setCockpitPromptLang('en')">EN</button>
+            <button type="button" class="seg-btn ${promptLang === "ar" ? "active" : ""}" onclick="setCockpitPromptLang('ar')">ع</button>
+          </div>
+        </div>
+        <p class="zen-question-text" lang="${promptLang}" dir="${promptLang === "ar" ? "rtl" : "ltr"}">${formatCodeInline(qText)}</p>
       </div>
 
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-sm" onclick="openCandidateSeparateWindow()" title="${ar ? "فتح نافذة منفصلة آمنة لمشاركة الشاشة مع المرشح" : "Open isolated separate window for screen-sharing"}">
-          🖥 ${ar ? "مشاركة للمرشح" : "Share Window"}
-        </button>
+      ${stagedHtml}
 
-        <div class="menu-wrap">
-          <button class="btn btn-sm" onclick="toggleMenu('cockpitOverflowMenu', event)" aria-label="More Tools">⋯</button>
-          <div class="dropdown-panel hidden" id="cockpitOverflowMenu">
-            <button class="dropdown-item" onclick="closeAllMenus(); openManualPickerModal()">❖ ${ar ? "اختيار سؤال يدوي من المكتبة" : "Pick Question From Library"}</button>
-            <button class="dropdown-item" onclick="closeAllMenus(); openAdhocModal()">+ ${ar ? "سؤال فوري مخصص" : "Add Ad-Hoc Question"}</button>
-            <div class="dropdown-sep"></div>
-            <button class="dropdown-item" onclick="closeAllMenus(); openDomainAssessmentModal()">🏢 ${ar ? "تقييم مجال العمل (6 مراحل)" : "Business Domain (6 Stages)"}</button>
-            <button class="dropdown-item" onclick="closeAllMenus(); openSysDesignModal()">🏗 ${ar ? "مقياس تصميم الأنظمة والقيادة" : "System Design & Leadership"}</button>
-            <div class="dropdown-sep"></div>
-            <button class="dropdown-item" onclick="closeAllMenus(); toggleCompactMode()">
-              ${state.compactMode ? (ar ? "⤢ الوضع الكامل" : "⤢ Exit Compact Mode") : (ar ? "⤡ الوضع المضغوط (شاشة واحدة)" : "⤡ Compact Side-Window Mode")}
+      <!-- Listen For: 1-Tap Key Points + Expandable Answer/Twist & Hints -->
+      <div class="zen-listen-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <strong style="font-size:13.5px;color:var(--text-secondary);">
+            ${ar ? "استمع لهذه النقاط (ضغطة: ✓ أصاب · ضغطتان: ~ جزئي · 3: ✗ فاته):" : "Listen for (tap: ✓ hit · 2× ~ partial · 3× ✗ missed):"}
+          </strong>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm ${state.zenDrawer === "answer" ? "btn-primary" : "btn-ghost"}" onclick="toggleZenDrawer('answer')">
+              ${state.zenDrawer === "answer" ? (ar ? "إخفاء الإجابة والـ Twist ▾" : "Hide full answer ▾") : (ar ? "عرض الإجابة الكاملة والـ Twist ▸" : "Show full answer & Twist ▸")}
+            </button>
+            <button type="button" class="btn btn-sm ${state.zenDrawer === "hints" ? "btn-primary" : "btn-ghost"}" onclick="toggleZenDrawer('hints')">
+              💡 ${state.zenDrawer === "hints" ? (ar ? "إخفاء التلميحات ▾" : "Hide hints ▾") : (ar ? "التلميحات والتفاعل ▸" : "Hints & Playbook ▸")}
             </button>
           </div>
         </div>
 
-        <button class="btn btn-sm btn-success" onclick="openWrapupModal()">✓ ${ar ? "إنهاء" : "Finish"}</button>
-      </div>
-    </div>
-
-    ${closeBanner}
-
-    <!-- Option A: 3-Column Focus Grid -->
-    <div class="focus-grid ${state.compactMode ? "compact-mode" : ""}">
-      <!-- LEFT RAIL: Topics & Question History -->
-      <aside class="focus-topics-rail">
-        <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);padding:4px 8px 6px;">
-          ${ar ? "خطة المواضيع" : "Topics"}
-        </div>
-        ${topicsRail}
-        <div class="nav-divider"></div>
-        <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);padding:2px 8px 6px;">
-          ${ar ? "الأسئلة المطروحة" : "Asked"} (${d.questions.length})
-        </div>
-        <div style="display:flex;flex-wrap:wrap;gap:5px;padding:0 4px;">${qHistoryChips}</div>
-      </aside>
-
-      <!-- CENTER: One Focused Question + Probes + Easier / Suggested / Harder -->
-      <div>
-        ${curSq ? renderFocusQuestionCard(curSq, d.adaptive) : renderEmptyQuestionCard()}
+        <div class="zen-kp-list">${kpItemsHtml || `<div style="font-size:13px;color:var(--text-muted)">No predefined key points for this ad-hoc question.</div>`}</div>
+        ${drawerHtml}
       </div>
 
-      <!-- RIGHT DOCK: Unified Score 1-6 + Flags + Key Points + Note + Save & Next -->
-      <aside class="focus-score-dock">
-        ${curSq ? renderUnifiedScoreDock(curSq, d.adaptive) : ""}
-      </aside>
+      <!-- Compact Single-Line Autosaving Note -->
+      <div class="zen-note-row">
+        <strong style="font-size:13px;color:var(--text-secondary);white-space:nowrap;">${ar ? "ملاحظة:" : "Note:"}</strong>
+        <input class="zen-note-input" id="evalNotesBox" value="${esc(ed.notes)}" placeholder="${ar ? "اكتب دليلاً سريعاً (يُحفظ تلقائياً)..." : "Type quick evidence note (autosaves)..."}" />
+        <span style="font-size:11.5px;color:var(--text-muted);white-space:nowrap;" id="autosaveStatus">${curSq.evaluation ? (ar ? "محفوظ ✓" : "Saved ✓") : ""}</span>
+      </div>
+    `;
+  }
+
+  // Pinned Always-Visible Bottom Scoring & Branching Bar
+  const scorePills = [1, 2, 3, 4, 5, 6]
+    .map((n) => {
+      const tone = n <= 2 ? "s-low" : n === 3 ? "s-mid" : n === 4 ? "s-good" : "s-high";
+      const isSel = ed && !ed.is_skipped && ed.score === n;
+      return `<button type="button" class="score-pill ${tone} ${isSel ? "selected" : ""}" data-score="${n}" title="${esc(window.SCORE_LABELS[uiLang()][n])}">${n}</button>`;
+    })
+    .join("");
+
+  box.innerHTML = `
+    <div class="zen-shell">
+      <!-- Single Slim Header: Candidate · Timer · Topic Dropdown · Share · ⋯ · Finish -->
+      <header class="zen-topbar">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <button class="btn btn-sm btn-ghost" onclick="navigate('today')" title="Exit to Today">← ${ar ? "خروج" : "Today"}</button>
+          <strong style="font-size:15.5px;">${esc(s.candidate_name)}</strong>
+          <span class="badge badge-level">${esc(s.target_role.toUpperCase())}</span>
+          <span class="timer-chip" id="liveTimerChip">${fmtClock(s.elapsed_sec)} / ${s.time_budget_min}:00</span>
+
+          <!-- Topics Dropdown with Progress -->
+          <div class="menu-wrap">
+            <button class="btn btn-sm" onclick="toggleMenu('zenTopicsMenu', event)">
+              ${esc(curTopicLabel)} ▾ <span class="ltr-num" style="color:var(--text-secondary)">${coveredCount}/${d.topics.length}</span>
+            </button>
+            <div class="dropdown-panel hidden" id="zenTopicsMenu" style="min-width:270px;max-height:60vh;overflow-y:auto;">
+              ${topicMenuItems}
+            </div>
+          </div>
+
+          <!-- Asked Questions Jump Dropdown -->
+          <div class="menu-wrap">
+            <button class="btn btn-sm btn-ghost" onclick="toggleMenu('zenHistoryMenu', event)">
+              Q${state.activeSqIndex + 1}/${d.questions.length} ▾
+            </button>
+            <div class="dropdown-panel hidden" id="zenHistoryMenu" style="min-width:240px;max-height:55vh;overflow-y:auto;">
+              ${qHistoryItems}
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm" onclick="openCandidateSeparateWindow()">🖥 ${ar ? "مشاركة" : "Share"}</button>
+          <div class="menu-wrap">
+            <button class="btn btn-sm" onclick="toggleMenu('cockpitOverflowMenu', event)" aria-label="More Tools">⋯</button>
+            <div class="dropdown-panel hidden" id="cockpitOverflowMenu">
+              <button class="dropdown-item" onclick="closeAllMenus(); openManualPickerModal()">❖ ${ar ? "اختيار سؤال يدوي" : "Pick Question From Library"}</button>
+              <button class="dropdown-item" onclick="closeAllMenus(); openAdhocModal()">+ ${ar ? "سؤال فوري مخصص" : "Add Ad-Hoc Question"}</button>
+              <div class="dropdown-sep"></div>
+              <button class="dropdown-item" onclick="closeAllMenus(); openDomainAssessmentModal()">🏢 ${ar ? "تقييم مجال العمل (6 مراحل)" : "Business Domain (6 Stages)"}</button>
+              <button class="dropdown-item" onclick="closeAllMenus(); openSysDesignModal()">🏗 ${ar ? "تصميم الأنظمة والقيادة" : "System Design & Leadership"}</button>
+              <button class="dropdown-item" onclick="closeAllMenus(); openOptionalDimensionsModal()">📊 ${ar ? "تقييم الأبعاد الاختيارية (التواصل)" : "Optional Ratings (Communication)"}</button>
+            </div>
+          </div>
+          <button class="btn btn-sm btn-success" onclick="openWrapupModal()">✓ ${ar ? "إنهاء" : "Finish"}</button>
+        </div>
+      </header>
+
+      <!-- Single-Focus Centered Content -->
+      <div class="zen-main">
+        ${closeBanner}
+        ${mainBodyHtml}
+      </div>
+
+      <!-- Fixed Always-Visible Bottom Scoring & Branching Bar -->
+      ${
+        curSq
+          ? `<footer class="zen-bottom-bar">
+              <button class="btn btn-sm" ${easierId ? `onclick="askQuestionById('${esc(easierId)}','manual')"` : "disabled style='opacity:0.4;cursor:not-allowed;'"}>
+                ← ${ar ? "أبسط" : "Easier"}
+              </button>
+
+              <div class="zen-score-cluster">
+                <span style="font-size:12.5px;font-weight:700;color:var(--text-secondary);">${ar ? "الدرجة:" : "Score:"}</span>
+                <div class="zen-score-nums">${scorePills}</div>
+                <button type="button" class="flag-btn ${ed.is_memorized ? "active-memo" : ""}" id="flagMemoBtn" style="padding:6px 10px;">
+                  ⚑ ${ar ? "حفظ" : "Memorized"}
+                </button>
+                <button type="button" class="flag-btn ${ed.is_skipped ? "active-skip" : ""}" id="flagSkipBtn" style="padding:6px 10px;">
+                  ${ar ? "تخطي" : "Skip"}
+                </button>
+                <button class="btn btn-sm btn-primary" id="saveAndNextBtn" style="padding:7px 14px;" title="${topSug ? esc(ar ? topSug.reason_ar : topSug.reason_en) : ""}">
+                  ${topSug ? (ar ? "حفظ والتالي ↵" : "Save & Next ↵") : (ar ? "حفظ ✓" : "Save ✓")}
+                </button>
+              </div>
+
+              <button class="btn btn-sm" ${harderId ? `onclick="askQuestionById('${esc(harderId)}','manual')"` : "disabled style='opacity:0.4;cursor:not-allowed;'"}>
+                ${ar ? "أصعب" : "Harder"} →
+              </button>
+            </footer>`
+          : ""
+      }
     </div>
   `;
 
   bindFocusScoreHandlers();
 }
+
+window.setCockpitPromptLang = function (lang) {
+  syncDraftFromDom();
+  state.cockpitPromptLang = lang;
+  paintFocusCockpit();
+};
+
+window.toggleZenDrawer = function (which) {
+  syncDraftFromDom();
+  state.zenDrawer = state.zenDrawer === which ? null : which;
+  paintFocusCockpit();
+};
+
+window.openOptionalDimensionsModal = function () {
+  if (!state.evalDraft) return;
+  const ed = state.evalDraft;
+  const ar = isArUi();
+  const dim = (id, lbl, val) => `
+    <div class="form-group">
+      <label class="form-label">${esc(lbl)}</label>
+      <select class="select" id="${id}">
+        <option value="">— Optional —</option>
+        ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${val === n ? "selected" : ""}>${esc(window.SCORE_LABELS[uiLang()][n])}</option>`).join("")}
+      </select>
+    </div>`;
+  openModal(
+    ar ? "الأبعاد الاختيارية (التواصل معزول عن التقنية)" : "Optional Dimension Ratings (Communication Isolated)",
+    `
+    <div class="grid-2">
+      ${dim("mDimPractical", ar ? "الفهم العملي" : "Practical Understanding", ed.practical_rating)}
+      ${dim("mDimProblem", ar ? "حل المشكلات" : "Problem-Solving", ed.problem_solving_rating)}
+      ${dim("mDimDepth", ar ? "العمق المعرفي" : "Depth of Knowledge", ed.depth_rating)}
+      ${dim("mDimComm", ar ? "التواصل (منفصل تماماً)" : "Communication (Separate!)", ed.communication_rating)}
+    </div>
+    <button class="btn btn-primary" id="saveOptDimsBtn">${ar ? "تطبيق" : "Apply Ratings"}</button>
+    `
+  );
+  document.getElementById("saveOptDimsBtn").addEventListener("click", () => {
+    const read = (id) => { const v = document.getElementById(id).value; return v ? Number(v) : null; };
+    ed.practical_rating = read("mDimPractical");
+    ed.problem_solving_rating = read("mDimProblem");
+    ed.depth_rating = read("mDimDepth");
+    ed.communication_rating = read("mDimComm");
+    closeModal();
+    toast("Dimension ratings updated ✓");
+  });
+};
 
 function renderEmptyQuestionCard() {
   const ar = isArUi();
@@ -825,320 +1062,6 @@ function getInteractionPlaybook(qType, ar) {
   ];
 }
 
-function renderFocusQuestionCard(sq, adaptive) {
-  const q = sq.question;
-  const ar = isArUi();
-  const showEn = state.langMode === "both" || state.langMode === "en";
-  const showAr = state.langMode === "both" || state.langMode === "ar";
-  const singleCol = !(showEn && showAr);
-
-  const easierId = q.links?.easier?.[0] || null;
-  const harderId = q.links?.harder?.[0] || null;
-  const topSug = adaptive?.suggestions?.[0] || null;
-
-  // Staged Incident Progressive Clues
-  let stagedHtml = "";
-  if (q.scenario_steps && q.scenario_steps.length > 0) {
-    const revealed = Math.max(1, sq.revealed_steps || 1);
-    const stepsCards = q.scenario_steps
-      .slice(0, revealed)
-      .map((st, idx) => {
-        const noteVal = (sq.step_notes && sq.step_notes[idx]) || "";
-        return `
-          <div class="lang-box" style="margin-bottom:8px;border-inline-start:3px solid var(--rose);">
-            <strong>${esc(ar ? st.title_ar : st.title_en)}</strong>
-            <p style="margin:5px 0;">${formatCodeInline(ar ? st.clue_ar : st.clue_en)}</p>
-            ${st.expected_inquiry_en ? `<div style="font-size:12px;color:var(--emerald)">Look for: ${esc(st.expected_inquiry_en)}</div>` : ""}
-            <input class="input incident-step-note" data-step-idx="${idx}" placeholder="${ar ? "ما الذي طلبه المرشح واستنتجه؟" : "Log candidate's inquiry & conclusion..."}" value="${esc(noteVal)}" style="margin-top:6px;" />
-          </div>`;
-      })
-      .join("");
-
-    stagedHtml = `
-      <div class="twist-box" style="background:var(--rose-soft);border-color:rgba(244,63,94,0.35);">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
-          <strong>🚨 ${ar ? "أدلة الحادثة المتدرجة" : "Staged Incident Clues"} (${revealed}/${q.scenario_steps.length})</strong>
-          <div style="display:flex;gap:6px;">
-            <button class="btn btn-sm" onclick="saveIncidentSteps('${esc(sq.session_question_id)}', ${revealed})">Save Notes</button>
-            ${
-              revealed < q.scenario_steps.length
-                ? `<button class="btn btn-sm btn-primary" onclick="saveIncidentSteps('${esc(sq.session_question_id)}', ${revealed + 1})">Reveal Clue ${revealed + 1}</button>`
-                : ""
-            }
-          </div>
-        </div>
-        ${stepsCards}
-      </div>`;
-  }
-
-  // Twist Probe
-  const twistHas = q.twist_probe && (q.twist_probe.en || q.twist_probe.ar);
-  const twistHtml = twistHas
-    ? `
-      <div class="twist-box">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <strong>⚡ ${ar ? "سؤال الالتفاف (What If / Twist)" : "What If (Twist Probe)"}</strong>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <label style="font-size:12px;cursor:pointer;">
-              <input type="checkbox" id="twistAskedChk" ${state.evalDraft.twist_asked ? "checked" : ""} />
-              ${ar ? "طُرح" : "Asked"}
-            </label>
-            <select class="select" id="twistPassedSel" style="width:auto;padding:3px 8px;font-size:12px;">
-              <option value="" ${state.evalDraft.twist_passed === null ? "selected" : ""}>— ${ar ? "النتيجة" : "Result"} —</option>
-              <option value="true" ${state.evalDraft.twist_passed === true ? "selected" : ""}>✓ ${ar ? "اجتاز" : "Adapted"}</option>
-              <option value="false" ${state.evalDraft.twist_passed === false ? "selected" : ""}>✕ ${ar ? "فشل (حفظ)" : "Broke"}</option>
-            </select>
-          </div>
-        </div>
-        ${showEn && q.twist_probe.en ? `<p lang="en" dir="ltr" style="margin:6px 0 2px;font-size:13.8px;">${formatCodeInline(q.twist_probe.en)}</p>` : ""}
-        ${showAr && q.twist_probe.ar ? `<p lang="ar" dir="rtl" style="margin:2px 0 0;font-size:14.2px;">${formatCodeInline(q.twist_probe.ar)}</p>` : ""}
-      </div>`
-    : "";
-
-  const kpAnswerList = (q.knowledge_points || [])
-    .map((k) => `<li><code dir="ltr">${esc(k.id)}</code> — ${formatCodeInline(k.text)}</li>`)
-    .join("");
-  const criteriaList = (q.evaluation_criteria || []).map((c) => `<li>${formatCodeInline(c)}</li>`).join("");
-  const strongList = (q.strong_indicators || []).map((x) => `<li>${formatCodeInline(x)}</li>`).join("");
-  const weakList = (q.weak_indicators || [])
-    .concat((q.misconceptions || []).map((m) => `Misconception: ${m}`))
-    .map((x) => `<li>${formatCodeInline(x)}</li>`)
-    .join("");
-
-  const rawHintsEn = q.hints?.en || [];
-  const rawHintsAr = q.hints?.ar || [];
-  const activeHints = ar ? (rawHintsAr.length ? rawHintsAr : rawHintsEn) : rawHintsEn.length ? rawHintsEn : rawHintsAr;
-  const hintsRowsHtml = activeHints
-    .map(
-      (h, idx) => `
-      <div class="hint-row">
-        <div><strong>#${idx + 1}:</strong> ${formatCodeInline(h)}</div>
-        <button type="button" class="btn btn-sm btn-ghost" onclick="recordHintUsed()">${ar ? "+1 تلميح" : "+1 Hint"}</button>
-      </div>`
-    )
-    .join("");
-
-  const playbookHtml = getInteractionPlaybook(q.type, ar)
-    .map((s) => `<div class="playbook-step"><strong>${esc(s.title)}</strong><div>${esc(s.body)}</div></div>`)
-    .join("");
-
-  return `
-    <div class="panel">
-      <div class="panel-header" style="margin-bottom:12px;padding-bottom:10px;">
-        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-          <code dir="ltr" style="font-weight:800;">${esc(q.id)}</code>
-          <span class="badge badge-level">L${q.level}</span>
-          <span class="badge badge-topic">${esc(q.topic)} / ${esc(q.subtopic)}</span>
-          <span class="badge badge-draft">${esc(q.type)}</span>
-        </div>
-        <span style="font-size:11.5px;color:var(--text-muted)">
-          ${ar ? "سؤال" : "Q"}${state.activeSqIndex + 1} · ${esc(sq.origin)}
-        </span>
-      </div>
-
-      <!-- Focused Question Prompt -->
-      <div class="bilingual-grid ${singleCol ? "single-col" : ""}">
-        ${
-          showEn
-            ? `<div class="lang-box" lang="en" dir="ltr">
-                <span class="lang-tag">English</span>
-                <p class="question-main-text">${formatCodeInline(q.en.question)}</p>
-              </div>`
-            : ""
-        }
-        ${
-          showAr
-            ? `<div class="lang-box" lang="ar" dir="rtl">
-                <span class="lang-tag">العربية</span>
-                <p class="question-main-text">${formatCodeInline(q.ar.question)}</p>
-              </div>`
-            : ""
-        }
-      </div>
-
-      <!-- Compact Probe Chips -->
-      <div class="ladder-steps">
-        <span class="ladder-chip">Probes:</span>
-        <span class="ladder-chip">Why (Mechanism)</span>
-        <span class="ladder-chip" style="border-color:var(--amber);color:var(--amber)">What if (Twist)</span>
-        <span class="ladder-chip">How to verify</span>
-        <span class="ladder-chip">When NOT to use</span>
-      </div>
-
-      ${stagedHtml}
-      ${twistHtml}
-
-      <!-- Clean 2-Tab Interviewer Cheat Sheet -->
-      <div class="cheat-tabs" role="tablist">
-        <button type="button" class="cheat-tab ${state.cheatTab === "answer" ? "active" : ""}" onclick="setCheatTab('answer')">
-          ✅ ${ar ? "مفتاح الإجابة الصحيحة والمؤشرات" : "Answer Key & Indicators"}
-        </button>
-        <button type="button" class="cheat-tab ${state.cheatTab === "hints" ? "active" : ""}" onclick="setCheatTab('hints')">
-          💡 ${ar ? `التلميحات وكيف تتفاعل (${activeHints.length})` : `Hints & Playbook (${activeHints.length})`}
-        </button>
-      </div>
-
-      ${
-        state.cheatTab === "answer"
-          ? `
-          <div class="answer-key-box">
-            <strong style="color:var(--emerald)">✅ ${ar ? "الإجابة الصحيحة المتوقعة وإجابة Twist (للمحاور فقط)" : "Expected Correct Answer & Twist Key (Interviewer Only)"}</strong>
-            ${kpAnswerList ? `<ul style="margin:6px 0 8px;padding-inline-start:18px;font-size:13px;">${kpAnswerList}</ul>` : ""}
-            ${criteriaList ? `<div style="font-size:12.2px;font-weight:700;color:var(--amber);">${ar ? "إجابة الـ Twist:" : "Expected Twist Answer:"}</div><ul style="margin:3px 0 0;padding-inline-start:18px;font-size:13px;">${criteriaList}</ul>` : ""}
-          </div>
-          <div class="grid-2">
-            <div class="lang-box" style="border-inline-start:3px solid var(--emerald);">
-              <strong style="color:var(--emerald)">✓ ${esc(t("strong_title"))}</strong>
-              <ul style="margin:6px 0 0;padding-inline-start:18px;font-size:12.8px;">${strongList}</ul>
-            </div>
-            <div class="lang-box" style="border-inline-start:3px solid var(--rose);">
-              <strong style="color:var(--rose)">⚑ ${esc(t("weak_title"))}</strong>
-              <ul style="margin:6px 0 0;padding-inline-start:18px;font-size:12.8px;">${weakList}</ul>
-            </div>
-          </div>`
-          : `
-          <div class="playbook-box">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-              <strong style="color:var(--accent)">💡 ${ar ? "تلميحات توجيه المرشح" : "Coaching Hints"}</strong>
-              <span class="badge badge-topic">${ar ? `مستخدمة: ${state.evalDraft.hints_used}` : `Used: ${state.evalDraft.hints_used}`}</span>
-            </div>
-            ${hintsRowsHtml}
-            <div class="playbook-steps">${playbookHtml}</div>
-          </div>`
-      }
-
-      <!-- Bottom Branching Bar: [Easier]  [Guided Suggestion]  [Harder] -->
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid var(--border-subtle);">
-        <button class="btn btn-sm" ${easierId ? `onclick="askQuestionById('${esc(easierId)}','manual')"` : "disabled style='opacity:0.45;cursor:not-allowed;'"}>
-          ← ${ar ? "أبسط" : "Easier"} ${easierId ? `(${esc(easierId)})` : ""}
-        </button>
-
-        ${
-          topSug
-            ? `<button class="btn btn-sm btn-ghost" style="border-color:var(--emerald);color:var(--emerald);" onclick="askQuestionById('${esc(topSug.question_id)}','suggested')" title="${esc(ar ? topSug.reason_ar : topSug.reason_en)}">
-                ⚡ ${ar ? "المقترح التالي:" : "Suggested:"} ${esc(topSug.question_id)} (L${topSug.level})
-              </button>`
-            : ""
-        }
-
-        <button class="btn btn-sm" ${harderId ? `onclick="askQuestionById('${esc(harderId)}','manual')"` : "disabled style='opacity:0.45;cursor:not-allowed;'"}>
-          ${ar ? "أصعب" : "Harder"} ${harderId ? `(${esc(harderId)})` : ""} →
-        </button>
-      </div>
-    </div>
-  `;
-}
-
-function renderUnifiedScoreDock(sq, adaptive) {
-  const q = sq.question;
-  const ed = state.evalDraft;
-  const ar = isArUi();
-  const topSug = adaptive?.suggestions?.[0] || null;
-
-  const scorePills = [1, 2, 3, 4, 5, 6]
-    .map((n) => {
-      const tone = n <= 2 ? "s-low" : n === 3 ? "s-mid" : n === 4 ? "s-good" : "s-high";
-      const isSel = !ed.is_skipped && ed.score === n;
-      return `<button type="button" class="score-pill ${tone} ${isSel ? "selected" : ""}" data-score="${n}" title="${esc(window.SCORE_LABELS[uiLang()][n])}">${n}</button>`;
-    })
-    .join("");
-
-  const activeScoreCaption = ed.is_skipped
-    ? ar ? "تم تخطي السؤال (لا يُحتسب في المعدل)" : "Skipped / Not Demonstrated (excluded from mean)"
-    : ed.score
-      ? window.SCORE_LABELS[uiLang()][ed.score]
-      : ar ? "اختر درجة من 1 إلى 6 (أو تخطّ)" : "Select a score 1–6 (none preselected)";
-
-  const kpRows = (q.knowledge_points || [])
-    .map((k) => {
-      const cur = (ed.kp_results.find((x) => x.kp_code === k.id) || { status: null }).status;
-      return `
-        <div class="kp-row">
-          <span style="font-size:12.2px;line-height:1.35;">${esc(k.text)}</span>
-          <div class="kp-toggles">
-            <button type="button" class="kp-btn ${cur === "hit" ? "active-hit" : ""}" data-kp="${esc(k.id)}" data-st="hit" title="Hit">✓</button>
-            <button type="button" class="kp-btn ${cur === "partial" ? "active-partial" : ""}" data-kp="${esc(k.id)}" data-st="partial" title="Partial">~</button>
-            <button type="button" class="kp-btn ${cur === "missed" ? "active-missed" : ""}" data-kp="${esc(k.id)}" data-st="missed" title="Missed">✗</button>
-          </div>
-        </div>`;
-    })
-    .join("");
-
-  const dimSelect = (id, label, val) => `
-    <div class="form-group" style="margin-bottom:7px;">
-      <label class="form-label">${esc(label)}</label>
-      <select class="select" id="${id}" style="padding:5px 7px;font-size:12px;">
-        <option value="">—</option>
-        ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${val === n ? "selected" : ""}>${esc(window.SCORE_LABELS[uiLang()][n])}</option>`).join("")}
-      </select>
-    </div>`;
-
-  return `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-      <strong style="font-size:14.5px;">${ar ? "التقييم (1–6)" : "Score (1–6)"}</strong>
-      <span style="font-size:11.5px;color:var(--text-muted)" id="autosaveStatus">${sq.evaluation ? (ar ? "محفوظ ✓" : "Saved ✓") : (ar ? "لم يُقيّم بعد" : "Unrated")}</span>
-    </div>
-
-    <!-- Single Unified 1-6 Score Bar (Zero Preselection!) -->
-    <div class="score-bar-6">${scorePills}</div>
-    <div style="font-size:12px;color:var(--text-secondary);text-align:center;margin-bottom:8px;">${esc(activeScoreCaption)}</div>
-
-    <!-- Two Clean Flags instead of contradictory 7-outcome grid -->
-    <div class="flag-row">
-      <button type="button" class="flag-btn ${ed.is_memorized ? "active-memo" : ""}" id="flagMemoBtn">
-        ⚑ ${ar ? "حفظ نظري (Memorized)" : "Memorized"}
-      </button>
-      <button type="button" class="flag-btn ${ed.is_skipped ? "active-skip" : ""}" id="flagSkipBtn">
-        ⏭ ${ar ? "تخطي (Skip)" : "Skip / No Answer"}
-      </button>
-    </div>
-
-    ${
-      kpRows
-        ? `<div style="margin-bottom:10px;">
-            <div style="font-size:11.5px;font-weight:700;color:var(--text-secondary);margin-bottom:4px;">
-              ${ar ? "نقاط المعرفة (✓ أصاب · ~ جزئي · ✗ فاته)" : "Key Points (✓ Hit · ~ Partial · ✗ Missed)"}
-            </div>
-            ${kpRows}
-          </div>`
-        : ""
-    }
-
-    <div class="form-group" style="margin-bottom:10px;">
-      <label class="form-label">${ar ? "ملاحظات وأدلة المحاور" : "Evidence Note (Autosaved)"}</label>
-      <textarea class="textarea" id="evalNotesBox" style="min-height:68px;" placeholder="${ar ? "سجّل ما قاله المرشح والأدوات التي ذكرها..." : "Concrete examples, tools named, or where the twist broke..."}">${esc(ed.notes)}</textarea>
-    </div>
-
-    <details style="margin-bottom:12px;">
-      <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--text-secondary);">
-        + ${ar ? "أبعاد اختيارية (التواصل منفصل تماماً)" : "Optional Ratings (Communication isolated)"}
-      </summary>
-      <div class="grid-2" style="margin-top:8px;">
-        ${dimSelect("dimPractical", ar ? "الفهم العملي" : "Practical", ed.practical_rating)}
-        ${dimSelect("dimProblem", ar ? "حل المشكلات" : "Problem-Solving", ed.problem_solving_rating)}
-        ${dimSelect("dimDepth", ar ? "العمق" : "Depth", ed.depth_rating)}
-        ${dimSelect("dimComm", ar ? "التواصل (منفصل)" : "Comm. (Separate)", ed.communication_rating)}
-      </div>
-    </details>
-
-    <div style="display:flex;flex-direction:column;gap:8px;">
-      <button class="btn btn-primary" style="width:100%;padding-block:10px;" id="saveAndNextBtn">
-        ${topSug ? (ar ? `حفظ والانتقال لـ ${topSug.question_id} ↵` : `Save & Next (${topSug.question_id}) ↵`) : (ar ? "حفظ التقييم ✓" : "Save Evaluation ✓")}
-      </button>
-      <button class="btn btn-sm btn-ghost" style="width:100%;" id="saveOnlyBtn">
-        ${ar ? "حفظ فقط (البقاء هنا)" : "Save Only (Stay on Question)"}
-      </button>
-    </div>
-
-    ${
-      topSug
-        ? `<div style="font-size:11.5px;color:var(--emerald);margin-top:8px;line-height:1.4;">
-            ↳ ${esc(ar ? topSug.reason_ar : topSug.reason_en)}
-          </div>`
-        : ""
-    }
-  `;
-}
 
 function bindFocusScoreHandlers() {
   if (!state.evalDraft) return;
@@ -1177,6 +1100,19 @@ function bindFocusScoreHandlers() {
       paintFocusCockpit();
     });
   }
+
+  document.querySelectorAll("[data-kp-cycle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      syncDraftFromDom();
+      const code = btn.getAttribute("data-kp-cycle");
+      const item = state.evalDraft.kp_results.find((x) => x.kp_code === code);
+      if (item) {
+        const order = [null, "hit", "partial", "missed"];
+        item.status = order[(order.indexOf(item.status) + 1) % order.length];
+      }
+      paintFocusCockpit();
+    });
+  });
 
   document.querySelectorAll(".kp-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1292,6 +1228,7 @@ window.toggleCompactMode = function () {
 window.selectSessionQuestion = function (idx) {
   state.activeSqIndex = idx;
   state.evalDraft = null;
+  state.zenDrawer = null;
   paintFocusCockpit();
   broadcastCandidateSync();
 };
@@ -1306,6 +1243,7 @@ window.askQuestionById = async function (questionId, origin = "suggested") {
     state.sessionDetail = updated;
     state.activeSqIndex = updated.questions.length - 1;
     state.evalDraft = null;
+    state.zenDrawer = null;
     closeModal();
     paintFocusCockpit();
     broadcastCandidateSync();
