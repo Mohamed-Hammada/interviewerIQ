@@ -2523,6 +2523,43 @@ async function renderReportDetailPane(sessions, selectedId) {
         <div style="margin-top:6px;"><strong>${ar ? "قرار المحاور:" : "Interviewer Decision:"}</strong> <span class="badge badge-level">${esc(rep.final_recommendation || "Pending")}</span> — ${esc(rep.final_rationale || "—")}</div>
       </div>
 
+      ${(() => {
+        const rd = sc.assessment_readiness;
+        if (!rd) return "";
+        const rdCls = rd.status === "Sufficient Evidence" ? "badge-emerald" : rd.status === "Partially Assessed" ? "badge-amber" : "badge-rose";
+        const rdBorder = rd.status === "Sufficient Evidence" ? "var(--emerald)" : rd.status === "Partially Assessed" ? "var(--amber)" : "var(--rose)";
+        const covLabel = rd.coverage_pct != null
+          ? `${rd.coverage_pct}% (${rd.assessed_competencies_count}/${rd.required_competencies_count}) · ${ar ? "اكتمال الأدلة:" : "Evidence Completeness:"} ${rd.evidence_completeness_pct ?? 0}%`
+          : `${ar ? "لا تُحسب نسبة عند عدم كفاية الأدلة" : "Percentage withheld (Insufficient Evidence)"} (${rd.assessed_competencies_count}/${rd.required_competencies_count})`;
+        const reasons = (ar ? rd.reasons_ar : rd.reasons_en) || [];
+        const gaps = rd.unresolved_critical_gaps || [];
+        return `
+          <div class="lang-box" style="margin-bottom:18px;border-inline-start:4px solid ${rdBorder};">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <div>
+                <strong>🛡️ ${ar ? "جاهزية التقييم (كفاية الأدلة)" : "Assessment Readiness (Evidence Sufficiency)"}</strong>
+                <span class="badge ${rdCls}" style="margin-inline-start:6px;">${esc(ar ? rd.status_ar : rd.status)}</span>
+              </div>
+              <span style="font-size:12px;color:var(--text-secondary);">
+                ${esc(covLabel)} · ${ar ? "الثقة:" : "Confidence:"} <code>${esc(rd.overall_confidence)}</code>
+              </span>
+            </div>
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;">
+              ${ar ? "يقيس هذا المؤشر كفاية الأدلة فقط — وهو منفصل تماماً عن الدرجة التقنية والمستوى المقترح وقرار التوظيف." : "Measures evidence sufficiency only — strictly separate from Technical Score, Recommended Role Level, and Hiring Decision."}
+            </div>
+            <ul style="margin:4px 0 0 18px;font-size:12.5px;color:var(--text-secondary);">
+              ${reasons.map((r) => `<li>${esc(r)}</li>`).join("")}
+            </ul>
+            ${gaps.length ? `
+              <div style="margin-top:8px;font-size:12px;color:var(--rose);">
+                <strong>${ar ? "فجوات حرجة غير محسومة:" : "Unresolved Critical Gaps:"}</strong>
+                <ul style="margin:4px 0 0 18px;">${gaps.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>
+              </div>
+            ` : ""}
+          </div>
+        `;
+      })()}
+
       <h3>${ar ? "المواضيع المقيّمة وسقف المستوى" : "Assessed Topics, Ceilings & Confidence"}</h3>
       <div class="table-scroll" style="margin-bottom:18px;">
         <table class="data-table">
@@ -4962,7 +4999,9 @@ window.downloadAuthenticatedExport = async function (url, filename, openInTab) {
     if (!res.ok) {
       throw new Error(`Export failed (HTTP ${res.status})`);
     }
-    const blob = await res.blob();
+    const rawBlob = await res.blob();
+    const contentType = res.headers.get("content-type") || rawBlob.type || "application/octet-stream";
+    const blob = new Blob([rawBlob], { type: contentType });
     const objUrl = URL.createObjectURL(blob);
     if (openInTab) {
       window.open(objUrl, "_blank", "noopener");

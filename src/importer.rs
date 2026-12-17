@@ -37,6 +37,7 @@ pub fn load_bank_dir(bank_dir: &Path) -> AppResult<Vec<QuestionSpec>> {
 }
 
 pub fn parse_questions_yaml(raw: &str) -> AppResult<Vec<QuestionSpec>> {
+    let raw = raw.trim_start_matches('\u{FEFF}');
     if let Ok(wrapped) = serde_yaml::from_str::<QuestionBankFile>(raw) {
         return Ok(wrapped.questions);
     }
@@ -45,6 +46,7 @@ pub fn parse_questions_yaml(raw: &str) -> AppResult<Vec<QuestionSpec>> {
 }
 
 pub fn parse_questions_json(raw: &str) -> AppResult<Vec<QuestionSpec>> {
+    let raw = raw.trim_start_matches('\u{FEFF}');
     if let Ok(wrapped) = serde_json::from_str::<QuestionBankFile>(raw) {
         return Ok(wrapped.questions);
     }
@@ -53,6 +55,7 @@ pub fn parse_questions_json(raw: &str) -> AppResult<Vec<QuestionSpec>> {
 }
 
 pub fn parse_questions_csv(raw: &str) -> AppResult<Vec<QuestionSpec>> {
+    let raw = raw.trim_start_matches('\u{FEFF}');
     let mut rdr = csv::Reader::from_reader(raw.as_bytes());
     let mut out = Vec::new();
     for result in rdr.records() {
@@ -194,7 +197,8 @@ pub fn export_questions_csv(questions: &[QuestionSpec]) -> AppResult<String> {
         ])?;
     }
     let bytes = wtr.into_inner().map_err(|e| AppError::Validation(e.to_string()))?;
-    Ok(String::from_utf8_lossy(&bytes).to_string())
+    // Prepend UTF-8 BOM (\u{FEFF}) so Excel / Windows apps open Arabic text as UTF-8 instead of Windows-1252 mojibake
+    Ok(format!("\u{FEFF}{}", String::from_utf8_lossy(&bytes)))
 }
 
 pub fn import_questions_into_db(

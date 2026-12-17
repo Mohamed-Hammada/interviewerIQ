@@ -2618,3 +2618,205 @@ async fn test_wp02_ai_jd_blueprint_validation_dedup_provenance_and_edit() {
         "Blueprint edit must be audited"
     );
 }
+
+
+#[tokio::test]
+async fn test_wp03_assessment_readiness_and_evidence_quality() {
+    use interview_iq::scoring::{compute_session_scores, ScoredAnswerInput, ScoringThresholds};
+    use std::collections::BTreeMap;
+
+    let mut weights = BTreeMap::new();
+    weights.insert("java-core".into(), ("Java Core".into(), "جافا".into(), 2.0));
+    weights.insert("spring".into(), ("Spring Boot".into(), "سبرينج".into(), 2.0));
+    let th = ScoringThresholds::default();
+
+    let mk_ans = |id: &str, topic: &str, level: i32, score: i32, notes: &str, memo: &str| ScoredAnswerInput {
+        question_id: id.into(),
+        question_en: format!("Q {id}"),
+        question_ar: format!("س {id}"),
+        topic_slug: topic.into(),
+        topic_name_en: topic.into(),
+        topic_name_ar: topic.into(),
+        subtopic_slug: "general".into(),
+        level,
+        outcome: "GOOD".into(),
+        score,
+        practical_rating: Some(score),
+        problem_solving_rating: Some(score),
+        depth_rating: Some(score),
+        communication_rating: Some(5),
+        memorization_flag: memo.into(),
+        twist_asked: false,
+        twist_passed: None,
+        hit_kps: if notes.is_empty() { vec![] } else { vec!["kp1".into()] },
+        missed_kps: vec![],
+        notes: notes.into(),
+        evidence_quote: String::new(),
+        misconception: String::new(),
+        next_validation: String::new(),
+    };
+
+    // 1. 0 answers -> Insufficient Evidence, NO manufactured percentage
+    let r0 = compute_session_scores(&[], &weights, None, None, None, None, "", &th);
+    assert_eq!(r0.assessment_readiness.status, "Insufficient Evidence");
+    assert_eq!(r0.assessment_readiness.coverage_pct, None);
+    assert_eq!(r0.assessment_readiness.evidence_completeness_pct, None);
+    assert!(!r0.assessment_readiness.reasons_en.is_empty());
+    assert!(!r0.assessment_readiness.reasons_ar.is_empty());
+
+    // 2. 1 answer -> still Insufficient Evidence, technical_overall preserved, coverage_pct withheld
+    let a1 = vec![mk_ans("Q1", "java-core", 3, 5, "Explained JMM happens-before clearly", "none")];
+    let r1 = compute_session_scores(&a1, &weights, None, None, None, None, "", &th);
+    assert_eq!(r1.technical_overall, Some(5.0));
+    assert_eq!(r1.assessment_readiness.status, "Insufficient Evidence");
+    assert_eq!(r1.assessment_readiness.coverage_pct, None);
+
+    // 3. 2 answers on 1 of 2 topics -> Partially Assessed (50% coverage, unassessed topic in critical gaps)
+    let a2 = vec![
+        mk_ans("Q1", "java-core", 3, 5, "Explained JMM happens-before", "none"),
+        mk_ans("Q2", "java-core", 4, 4, "Handled ForkJoinPool deadlock", "none"),
+    ];
+    let r2 = compute_session_scores(&a2, &weights, None, None, None, None, "", &th);
+    assert_eq!(r2.assessment_readiness.status, "Partially Assessed");
+    assert_eq!(r2.assessment_readiness.coverage_pct, Some(50));
+    assert!(r2
+        .assessment_readiness
+        .unresolved_critical_gaps
+        .iter()
+        .any(|g| g.contains("Spring Boot")));
+
+    // 4. All topics assessed with >=2 answers each, documented evidence, zero memorization flags -> Sufficient Evidence
+    let a4 = vec![
+        mk_ans("Q1", "java-core", 3, 5, "Explained JMM happens-before", "none"),
+        mk_ans("Q2", "java-core", 4, 4, "Diagnosed virtual thread pinning", "none"),
+        mk_ans("Q3", "spring", 3, 4, "Explained @Transactional self-invocation proxy", "none"),
+        mk_ans("Q4", "spring", 4, 5, "Separated REQUIRES_NEW audit ledger transaction", "none"),
+    ];
+    let r4 = compute_session_scores(&a4, &weights, None, None, None, None, "HIRE", &th);
+    assert_eq!(r4.technical_overall, Some(4.5));
+    assert_eq!(r4.assessment_readiness.status, "Sufficient Evidence");
+    assert_eq!(r4.assessment_readiness.coverage_pct, Some(100));
+    assert_eq!(r4.assessment_readiness.evidence_completeness_pct, Some(100));
+    assert!(r4.assessment_readiness.unresolved_critical_gaps.is_empty());
+
+    // 5. Same 4 answers but with an unresolved memorization flag -> drops from Sufficient to Partially Assessed
+    let a4_memo = vec![
+        mk_ans("Q1", "java-core", 3, 5, "Explained JMM happens-before", "suspected"),
+        mk_ans("Q2", "java-core", 4, 4, "Diagnosed virtual thread pinning", "none"),
+        mk_ans("Q3", "spring", 3, 4, "Explained @Transactional proxy", "none"),
+        mk_ans("Q4", "spring", 4, 5, "Separated REQUIRES_NEW", "none"),
+    ];
+    let r4_memo = compute_session_scores(&a4_memo, &weights, None, None, None, None, "", &th);
+    assert_eq!(r4_memo.assessment_readiness.status, "Partially Assessed");
+    assert!(r4_memo
+        .assessment_readiness
+        .unresolved_critical_gaps
+        .iter()
+        .any(|g| g.contains("memorization")));
+
+    // 6. End-to-end API & Markdown/HTML export verification
+    let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
+    bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
+    let app = build_app(pool, Path::new("static"));
+    let admin = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+
+    let c_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(json!({"display_name": "Readiness Candidate", "target_role": "senior"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand_id = cand["id"].as_str().unwrap();
+
+    let s_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sessions")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(
+                    json!({
+                        "candidate_id": cand_id,
+                        "target_role": "senior",
+                        "topic_slugs": ["java-core", "spring"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let sess: Value = serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sid = sess["session"]["id"].as_str().unwrap();
+
+    let rep_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/sessions/{sid}/report"))
+                .header("authorization", &admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rep_resp.status(), StatusCode::OK);
+    let rep: Value = serde_json::from_slice(&rep_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(rep["scores"]["assessment_readiness"]["status"], "Insufficient Evidence");
+    assert!(rep["scores"]["assessment_readiness"]["coverage_pct"].is_null());
+
+    let md_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/sessions/{sid}/export?format=md&lang=en"))
+                .header("authorization", &admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let md_text = String::from_utf8(md_resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(md_text.starts_with('\u{FEFF}'), "Markdown export must start with UTF-8 BOM for Arabic/Windows compatibility");
+    assert!(md_text.contains("Assessment Readiness"));
+    assert!(md_text.contains("Not reported (Insufficient Evidence)"));
+
+    let csv_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/questions/export?format=csv")
+                .header("authorization", &admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let csv_text = String::from_utf8(csv_resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(csv_text.starts_with('\u{FEFF}'), "Question bank CSV export must start with UTF-8 BOM for Excel Arabic support");
+    assert!(csv_text.contains("تصمم") || csv_text.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)), "CSV export must preserve intact Arabic UTF-8 characters");
+
+    let html_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/sessions/{sid}/export?format=html&lang=ar"))
+                .header("authorization", &admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let html_text = String::from_utf8(html_resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html_text.contains("جاهزية التقييم"));
+}

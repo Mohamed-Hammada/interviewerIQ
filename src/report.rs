@@ -22,7 +22,8 @@ pub struct FullReportPayload {
 
 pub fn render_markdown_report(p: &FullReportPayload, lang: &str) -> String {
     let ar = lang.eq_ignore_ascii_case("ar");
-    let mut out = String::new();
+    // Prepend UTF-8 BOM so Windows editors/viewers always detect UTF-8 for Arabic text
+    let mut out = String::from("\u{FEFF}");
     let fmt_opt = |v: Option<f64>| {
         v.map(|x| format!("{x:.2} / 6.00"))
             .unwrap_or_else(|| if ar { "غير مقيّم".into() } else { "N/A".into() })
@@ -48,6 +49,31 @@ pub fn render_markdown_report(p: &FullReportPayload, lang: &str) -> String {
         ));
         if !p.final_rationale.is_empty() {
             out.push_str(&format!("- **حيثيات القرار:** {}\n", p.final_rationale));
+        }
+        let ar_r = &p.scores.assessment_readiness;
+        out.push_str(&format!(
+            "- **جاهزية التقييم (كفاية الأدلة — منفصلة عن الدرجة التقنية وقرار التوظيف):** **{}**\n",
+            ar_r.status_ar
+        ));
+        if let Some(cov) = ar_r.coverage_pct {
+            out.push_str(&format!(
+                "  - التغطية: `{}%` ({}/{}) | اكتمال الأدلة: `{}%` | الثقة العامة: `{}`\n",
+                cov,
+                ar_r.assessed_competencies_count,
+                ar_r.required_competencies_count,
+                ar_r.evidence_completeness_pct.unwrap_or(0),
+                ar_r.overall_confidence
+            ));
+        } else {
+            out.push_str(&format!(
+                "  - التغطية: **غير كافية لحساب نسبة** ({}/{}) | الثقة العامة: `{}`\n",
+                ar_r.assessed_competencies_count,
+                ar_r.required_competencies_count,
+                ar_r.overall_confidence
+            ));
+        }
+        for reason in &ar_r.reasons_ar {
+            out.push_str(&format!("  - {}\n", reason));
         }
         out.push_str("\n## 1. ملخص الدرجات (التقنية مقابل الانطباع والتواصل المنفصل)\n\n");
         out.push_str("| المحور | الدرجة | ملاحظة |\n|---|---|---|\n");
@@ -192,6 +218,37 @@ pub fn render_markdown_report(p: &FullReportPayload, lang: &str) -> String {
         ));
         if !p.final_rationale.is_empty() {
             out.push_str(&format!("- **Decision Rationale:** {}\n", p.final_rationale));
+        }
+        let r = &p.scores.assessment_readiness;
+        out.push_str(&format!(
+            "- **Assessment Readiness (Evidence Sufficiency — separate from Technical Score & Hiring Decision):** **{}**\n",
+            r.status
+        ));
+        if let Some(cov) = r.coverage_pct {
+            out.push_str(&format!(
+                "  - Competency Coverage: `{}%` ({}/{}) | Evidence Completeness: `{}%` | Overall Confidence: `{}`\n",
+                cov,
+                r.assessed_competencies_count,
+                r.required_competencies_count,
+                r.evidence_completeness_pct.unwrap_or(0),
+                r.overall_confidence
+            ));
+        } else {
+            out.push_str(&format!(
+                "  - Competency Coverage: **Not reported (Insufficient Evidence)** ({}/{}) | Overall Confidence: `{}`\n",
+                r.assessed_competencies_count,
+                r.required_competencies_count,
+                r.overall_confidence
+            ));
+        }
+        for reason in &r.reasons_en {
+            out.push_str(&format!("  - {}\n", reason));
+        }
+        if !r.unresolved_critical_gaps.is_empty() {
+            out.push_str("  - **Unresolved Critical Gaps:**\n");
+            for g in &r.unresolved_critical_gaps {
+                out.push_str(&format!("    - {}\n", g));
+            }
         }
 
         out.push_str("\n## 1. Score Summary (Technical vs Isolated Communication & Feeling)\n\n");
@@ -375,6 +432,49 @@ pub fn render_html_report(p: &FullReportPayload, lang: &str) -> String {
         None => String::new(),
     };
 
+    let ar_r = &p.scores.assessment_readiness;
+    let r_badge_cls = match ar_r.status.as_str() {
+        "Sufficient Evidence" => "badge-high",
+        "Partially Assessed" => "badge-medium",
+        _ => "badge-low",
+    };
+    let r_reasons = if ar { &ar_r.reasons_ar } else { &ar_r.reasons_en };
+    let r_reasons_html: String = r_reasons
+        .iter()
+        .map(|x| format!("<li>{}</li>", html_esc(x)))
+        .collect();
+    let r_cov_text = match ar_r.coverage_pct {
+        Some(pct) => format!(
+            "{pct}% ({}/{}) · {}: {}%",
+            ar_r.assessed_competencies_count,
+            ar_r.required_competencies_count,
+            if ar { "اكتمال الأدلة" } else { "Evidence Completeness" },
+            ar_r.evidence_completeness_pct.unwrap_or(0)
+        ),
+        None => format!(
+            "{} ({}/{})",
+            if ar {
+                "لا تُحسب نسبة عند عدم كفاية الأدلة"
+            } else {
+                "Percentage withheld (Insufficient Evidence)"
+            },
+            ar_r.assessed_competencies_count,
+            ar_r.required_competencies_count
+        ),
+    };
+    let readiness_html = format!(
+        "<div class='card' style='margin:14px 0;'><div class='k'>{hdr}</div><div style='margin:6px 0;'><span class='badge {cls}'>{st}</span> &nbsp; <small>{cov}</small></div><ul style='margin:6px 0 0 18px;font-size:13px;'>{reasons}</ul></div>",
+        hdr = if ar {
+            "جاهزية التقييم (كفاية الأدلة — منفصلة عن الدرجة التقنية وقرار التوظيف)"
+        } else {
+            "Assessment Readiness (Evidence Sufficiency — separate from Technical Score & Hiring Decision)"
+        },
+        cls = r_badge_cls,
+        st = html_esc(if ar { &ar_r.status_ar } else { &ar_r.status }),
+        cov = html_esc(&r_cov_text),
+        reasons = r_reasons_html
+    );
+
     format!(
         r#"<!DOCTYPE html>
 <html lang="{lang_attr}" dir="{dir}">
@@ -407,6 +507,7 @@ pub fn render_html_report(p: &FullReportPayload, lang: &str) -> String {
   <h1>{title} — {cand}</h1>
   <p><strong>{role_lbl}:</strong> {role} &nbsp;|&nbsp; <strong>{rec_role_lbl}:</strong> {rec_role} &nbsp;|&nbsp; <strong>{dec_lbl}:</strong> {dec}</p>
   <p><strong>{rat_lbl}:</strong> {rat}</p>
+  {readiness_html}
   {notice_html}
   <div class="grid">
     <div class="card"><div class="k">{tech_lbl}</div><div class="v">{tech}</div></div>
@@ -441,6 +542,7 @@ pub fn render_html_report(p: &FullReportPayload, lang: &str) -> String {
         dec = html_esc(if p.final_recommendation.is_empty() { "Pending" } else { &p.final_recommendation }),
         rat_lbl = if ar { "الحيثيات" } else { "Rationale" },
         rat = html_esc(if p.final_rationale.is_empty() { "—" } else { &p.final_rationale }),
+        readiness_html = readiness_html,
         notice_html = notice_html,
         tech_lbl = if ar { "المعدل التقني العام" } else { "Technical Overall" },
         tech = fmt_opt(p.scores.technical_overall),
@@ -514,7 +616,8 @@ pub fn render_csv_report(p: &FullReportPayload) -> AppResult<String> {
     let bytes = wtr
         .into_inner()
         .map_err(|e| crate::error::AppError::Validation(e.to_string()))?;
-    Ok(String::from_utf8_lossy(&bytes).to_string())
+    // Prepend UTF-8 BOM so Microsoft Excel on Windows/macOS renders Arabic UTF-8 cleanly
+    Ok(format!("\u{FEFF}{}", String::from_utf8_lossy(&bytes)))
 }
 
 fn html_esc(s: &str) -> String {

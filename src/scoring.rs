@@ -145,6 +145,23 @@ pub struct EvidenceItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssessmentReadiness {
+    /// "Insufficient Evidence" | "Partially Assessed" | "Sufficient Evidence"
+    pub status: String,
+    pub status_ar: String,
+    pub required_competencies_count: usize,
+    pub assessed_competencies_count: usize,
+    /// None when status == "Insufficient Evidence" (never manufacture a percentage when insufficient)
+    pub coverage_pct: Option<i32>,
+    /// None when status == "Insufficient Evidence"
+    pub evidence_completeness_pct: Option<i32>,
+    pub overall_confidence: String, // high | medium | low
+    pub unresolved_critical_gaps: Vec<String>,
+    pub reasons_en: Vec<String>,
+    pub reasons_ar: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionScoreReport {
     pub technical_overall: Option<f64>,
     pub business_understanding: Option<f64>,
@@ -165,6 +182,9 @@ pub struct SessionScoreReport {
     pub recommended_role_evidence_ar: String,
     pub recommendation_alignment_notice_en: Option<String>,
     pub recommendation_alignment_notice_ar: Option<String>,
+    /// Explainable evidence-sufficiency indicator — strictly separate from technical score,
+    /// recommended role level, and human hiring decision.
+    pub assessment_readiness: AssessmentReadiness,
     pub topic_summaries: Vec<TopicScoreSummary>,
     pub strong_areas: Vec<EvidenceItem>,
     pub weak_areas: Vec<EvidenceItem>,
@@ -431,6 +451,12 @@ pub fn compute_session_scores(
     let (align_en, align_ar) =
         check_recommendation_alignment(final_recommendation, technical_overall);
 
+    let assessment_readiness = compute_assessment_readiness(
+        answers,
+        &topic_summaries,
+        &memorized_suspects,
+    );
+
     SessionScoreReport {
         technical_overall,
         business_understanding,
@@ -449,12 +475,211 @@ pub fn compute_session_scores(
         recommended_role_evidence_ar: rec_ev_ar,
         recommendation_alignment_notice_en: align_en,
         recommendation_alignment_notice_ar: align_ar,
+        assessment_readiness,
         topic_summaries,
         strong_areas,
         weak_areas,
         knowledge_gaps,
         memorized_suspects,
         needs_further_verification,
+    }
+}
+
+pub fn compute_assessment_readiness(
+    answers: &[ScoredAnswerInput],
+    topic_summaries: &[TopicScoreSummary],
+    memorized_suspects: &[EvidenceItem],
+) -> AssessmentReadiness {
+    let required_topics: Vec<&TopicScoreSummary> = topic_summaries
+        .iter()
+        .filter(|t| t.weight > 0.0)
+        .collect();
+    let required_count = required_topics.len();
+    let assessed_topics: Vec<&TopicScoreSummary> = required_topics
+        .iter()
+        .copied()
+        .filter(|t| t.answer_count > 0)
+        .collect();
+    let assessed_count = assessed_topics.len();
+
+    let demonstrated: Vec<&ScoredAnswerInput> = answers
+        .iter()
+        .filter(|a| !a.outcome.eq_ignore_ascii_case("NO_ANSWER"))
+        .collect();
+    let documented_count = demonstrated
+        .iter()
+        .filter(|a| {
+            !a.notes.trim().is_empty()
+                || !a.evidence_quote.trim().is_empty()
+                || !a.hit_kps.is_empty()
+                || !a.missed_kps.is_empty()
+        })
+        .count();
+
+    let low_conf_topics: Vec<&TopicScoreSummary> = assessed_topics
+        .iter()
+        .copied()
+        .filter(|t| t.confidence == "low")
+        .collect();
+    let high_conf_count = assessed_topics
+        .iter()
+        .filter(|t| t.confidence == "high")
+        .count();
+
+    let overall_confidence = if assessed_count == 0 || !low_conf_topics.is_empty() {
+        "low".to_string()
+    } else if high_conf_count == assessed_count && assessed_count > 0 {
+        "high".to_string()
+    } else {
+        "medium".to_string()
+    };
+
+    let mut unresolved_critical_gaps: Vec<String> = Vec::new();
+    for t in &required_topics {
+        if t.answer_count == 0 {
+            unresolved_critical_gaps.push(format!(
+                "Required competency '{}' has not been assessed yet.",
+                t.topic_name_en
+            ));
+        }
+    }
+    for m in memorized_suspects {
+        unresolved_critical_gaps.push(format!(
+            "Unresolved memorization/twist flag on [{}] ({}).",
+            m.question_id, m.topic_slug
+        ));
+    }
+    for a in answers {
+        if a.outcome.eq_ignore_ascii_case("NO_ANSWER") {
+            unresolved_critical_gaps.push(format!(
+                "Question [{}] ({}) was skipped / not demonstrated.",
+                a.question_id, a.topic_slug
+            ));
+        }
+    }
+
+    let raw_coverage_pct = if required_count > 0 {
+        ((assessed_count as f64 / required_count as f64) * 100.0).round() as i32
+    } else {
+        0
+    };
+    let raw_completeness_pct = if !demonstrated.is_empty() {
+        ((documented_count as f64 / demonstrated.len() as f64) * 100.0).round() as i32
+    } else {
+        0
+    };
+
+    let is_insufficient = demonstrated.len() < 2
+        || assessed_count == 0
+        || (required_count >= 2 && assessed_count * 2 < required_count);
+
+    let is_sufficient = !is_insufficient
+        && required_count > 0
+        && assessed_count == required_count
+        && low_conf_topics.is_empty()
+        && memorized_suspects.is_empty()
+        && raw_completeness_pct >= 60;
+
+    let (status, status_ar, coverage_pct, evidence_completeness_pct) = if is_insufficient {
+        (
+            "Insufficient Evidence".to_string(),
+            "أدلة غير كافية (Insufficient Evidence)".to_string(),
+            None, // Never manufacture a percentage when evidence is insufficient
+            None,
+        )
+    } else if is_sufficient {
+        (
+            "Sufficient Evidence".to_string(),
+            "أدلة كافية للتقييم (Sufficient Evidence)".to_string(),
+            Some(raw_coverage_pct),
+            Some(raw_completeness_pct),
+        )
+    } else {
+        (
+            "Partially Assessed".to_string(),
+            "تقييم جزئي (Partially Assessed)".to_string(),
+            Some(raw_coverage_pct),
+            Some(raw_completeness_pct),
+        )
+    };
+
+    let mut reasons_en: Vec<String> = Vec::new();
+    let mut reasons_ar: Vec<String> = Vec::new();
+
+    if demonstrated.len() < 2 {
+        reasons_en.push(format!(
+            "Only {} demonstrated answer(s) recorded (minimum 2 required for baseline evidence).",
+            demonstrated.len()
+        ));
+        reasons_ar.push(format!(
+            "تم تسجيل {} إجابة مثبتة فقط (الحد الأدنى إجابتان لتكوين أساس أدلة).",
+            demonstrated.len()
+        ));
+    }
+
+    reasons_en.push(format!(
+        "Competency coverage: {assessed_count} of {required_count} planned competencies assessed."
+    ));
+    reasons_ar.push(format!(
+        "تغطية الكفاءات: تم تقييم {assessed_count} من أصل {required_count} كفاءة مخططة."
+    ));
+
+    if !demonstrated.is_empty() {
+        reasons_en.push(format!(
+            "Evidence completeness: {documented_count} of {} scored answer(s) include recorded notes, quotes, or knowledge-point evidence.",
+            demonstrated.len()
+        ));
+        reasons_ar.push(format!(
+            "اكتمال الأدلة: {documented_count} من أصل {} إجابة مقيّمة تحتوي على ملاحظات أو اقتباسات أو نقاط معرفة مسجلة.",
+            demonstrated.len()
+        ));
+    }
+
+    if !low_conf_topics.is_empty() {
+        let names: Vec<&str> = low_conf_topics.iter().map(|t| t.topic_name_en.as_str()).collect();
+        reasons_en.push(format!(
+            "Low confidence in {} topic(s): {}.",
+            low_conf_topics.len(),
+            names.join(", ")
+        ));
+        reasons_ar.push(format!(
+            "ثقة منخفضة في {} موضوع(ات): {}.",
+            low_conf_topics.len(),
+            names.join("، ")
+        ));
+    }
+
+    if !memorized_suspects.is_empty() {
+        reasons_en.push(format!(
+            "{} unresolved memorization or failed-twist flag(s) require follow-up validation.",
+            memorized_suspects.len()
+        ));
+        reasons_ar.push(format!(
+            "يوجد {} مؤشر حفظ نظري أو فشل في سؤال Twist يتطلب تحققاً إضافياً.",
+            memorized_suspects.len()
+        ));
+    }
+
+    if is_sufficient {
+        reasons_en.push(
+            "All planned competencies were assessed with medium/high confidence and documented evidence. This measures evidence sufficiency only — not hiring probability.".into()
+        );
+        reasons_ar.push(
+            "تم تقييم جميع الكفاءات المخططة بثقة متوسطة/عالية وأدلة موثقة. يقيس هذا المؤشر كفاية الأدلة فقط وليس احتمالية التوظيف.".into()
+        );
+    }
+
+    AssessmentReadiness {
+        status,
+        status_ar,
+        required_competencies_count: required_count,
+        assessed_competencies_count: assessed_count,
+        coverage_pct,
+        evidence_completeness_pct,
+        overall_confidence,
+        unresolved_critical_gaps,
+        reasons_en,
+        reasons_ar,
     }
 }
 
