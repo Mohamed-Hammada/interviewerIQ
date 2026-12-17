@@ -1150,8 +1150,12 @@ async fn get_dashboard(State(pool): State<DbPool>, headers: HeaderMap) -> AppRes
     })))
 }
 
-async fn list_topics(State(pool): State<DbPool>) -> AppResult<Json<Vec<TopicDto>>> {
+async fn list_topics(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Vec<TopicDto>>> {
     let conn = pool.conn.lock().unwrap();
+    let _auth = crate::iam::authenticate(&conn, &headers, None)?;
     let mut stmt = conn.prepare(
         "SELECT t.id, t.slug, t.name_en, t.name_ar, t.category, t.display_order, t.is_optional,
                 (SELECT COUNT(*) FROM question q WHERE q.topic_id = t.id AND q.status != 'retired')
@@ -1298,8 +1302,12 @@ async fn create_subtopic(
     Ok(Json(json!({"id": id, "slug": sub_slug})))
 }
 
-async fn list_templates(State(pool): State<DbPool>) -> AppResult<Json<Vec<InterviewTemplateDto>>> {
+async fn list_templates(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Vec<InterviewTemplateDto>>> {
     let conn = pool.conn.lock().unwrap();
+    let _auth = crate::iam::authenticate(&conn, &headers, None)?;
     let mut stmt = conn.prepare(
         "SELECT id, slug, name_en, name_ar, target_role, default_time_budget_min, topic_weights_json, starting_levels_json
          FROM interview_template ORDER BY default_time_budget_min, slug",
@@ -1323,8 +1331,12 @@ async fn list_templates(State(pool): State<DbPool>) -> AppResult<Json<Vec<Interv
     Ok(Json(list))
 }
 
-async fn list_domains(State(pool): State<DbPool>) -> AppResult<Json<Vec<DomainTemplateDto>>> {
+async fn list_domains(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Vec<DomainTemplateDto>>> {
     let conn = pool.conn.lock().unwrap();
+    let _auth = crate::iam::authenticate(&conn, &headers, None)?;
     let mut stmt = conn.prepare(
         "SELECT id, slug, name_en, name_ar, default_main_entity, stages_json, extension_json
          FROM domain_template ORDER BY slug",
@@ -1362,9 +1374,11 @@ struct QuestionFilter {
 
 async fn list_questions(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Query(f): Query<QuestionFilter>,
 ) -> AppResult<Json<Vec<QuestionSpec>>> {
     let conn = pool.conn.lock().unwrap();
+    let _auth = crate::iam::authenticate(&conn, &headers, None)?;
     let all = load_all_questions_from_db(&conn, f.include_retired.unwrap_or(false))?;
     let q_lower = f.search.as_ref().map(|s| s.to_lowercase());
     let filtered: Vec<QuestionSpec> = all
@@ -1428,9 +1442,11 @@ async fn list_questions(
 
 async fn get_question(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> AppResult<Json<QuestionSpec>> {
     let conn = pool.conn.lock().unwrap();
+    let _auth = crate::iam::authenticate(&conn, &headers, None)?;
     let all = load_all_questions_from_db(&conn, true)?;
     let found = all
         .into_iter()
@@ -1534,8 +1550,12 @@ async fn mark_question_reviewed(
     Ok(Json(json!({"id": id, "status": "reviewed"})))
 }
 
-async fn validate_current_bank(State(pool): State<DbPool>) -> AppResult<Json<Value>> {
+async fn validate_current_bank(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let _auth = crate::iam::authenticate(&conn, &headers, None)?;
     let all = load_all_questions_from_db(&conn, false)?;
     let report = validate_bank(&all, None);
     Ok(Json(json!(report)))
@@ -1577,6 +1597,7 @@ struct ExportFormatQuery {
     #[serde(default = "default_yaml")]
     format: String,
     topic: Option<String>,
+    token: Option<String>,
 }
 fn default_yaml() -> String {
     "yaml".into()
@@ -1584,9 +1605,11 @@ fn default_yaml() -> String {
 
 async fn export_questions_api(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Query(q): Query<ExportFormatQuery>,
 ) -> AppResult<impl IntoResponse> {
     let conn = pool.conn.lock().unwrap();
+    let _auth = crate::iam::authenticate(&conn, &headers, q.token.as_deref())?;
     let mut list = load_all_questions_from_db(&conn, false)?;
     if let Some(t) = &q.topic {
         if !t.is_empty() {

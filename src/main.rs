@@ -28,14 +28,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let count = bootstrap_bank(&pool, &bank_dir)?;
     tracing::info!(questions = count, db = %pool.db_path.display(), "Database & Question Bank ready");
 
+    let host = env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
     let port: u16 = env::var("PORT")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(8080);
-    let addr = format!("127.0.0.1:{port}");
+    let addr = format!("{host}:{port}");
     let app = build_app(pool, &static_dir);
 
-    tracing::info!("InterviewIQ listening offline on http://{addr}");
+    tracing::info!("InterviewIQ listening on http://{addr}");
     let listener = TcpListener::bind(&addr).await?;
     axum::serve(listener, app).await?;
     Ok(())

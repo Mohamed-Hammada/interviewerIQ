@@ -1486,3 +1486,160 @@ fn test_ai_api_key_encrypted_at_rest_in_sqlite() {
     let loaded = interview_iq::ai::load_company_ai_config(&conn, "default-company").unwrap();
     assert_eq!(loaded.api_key, secret);
 }
+
+
+#[tokio::test]
+async fn test_audit_security_expiry_revocation_and_sysdesign() {
+    let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
+    bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
+    let app = build_app(pool.clone(), Path::new("static"));
+
+    // 1. All 7 previously unauthenticated endpoints MUST now return 401 Unauthorized
+    for uri in [
+        "/api/questions",
+        "/api/questions/JAVA-CONC-L3-04",
+        "/api/questions/export?format=yaml",
+        "/api/questions/validate",
+        "/api/topics",
+        "/api/templates",
+        "/api/domains",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "Endpoint {uri} must require authentication"
+        );
+    }
+
+    // 2. Logout revokes Bearer token immediately
+    let raw_tok = login_token(&app, "admin@acme.dev", "Admin123!").await;
+    let bearer = format!("Bearer {raw_tok}");
+    let logout_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/logout")
+                .header("authorization", &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(logout_resp.status(), StatusCode::OK);
+
+    let after_logout = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/me")
+                .header("authorization", &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
+
+    // 3. Expired session token is rejected with 401
+    let exp_tok = login_token(&app, "admin@acme.dev", "Admin123!").await;
+    let exp_hash = interview_iq::iam::sha256_hex(&exp_tok);
+    {
+        let conn = pool.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE auth_session SET expires_at = '2020-01-01T00:00:00Z' WHERE token_hash = ?1",
+            rusqlite::params![exp_hash],
+        )
+        .unwrap();
+    }
+    let expired_call = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/me")
+                .header("authorization", format!("Bearer {exp_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(expired_call.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. System Design & Leadership persistence roundtrip (PUT + GET /api/sessions/:id/sysdesign)
+    let fresh_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let c_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("authorization", &fresh_bearer)
+                .body(Body::from(json!({"display_name": "SysDesign Cand", "target_role": "architect"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand_id = cand["id"].as_str().unwrap();
+
+    let s_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sessions")
+                .header("content-type", "application/json")
+                .header("authorization", &fresh_bearer)
+                .body(Body::from(json!({"candidate_id": cand_id, "target_role": "architect"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let sess: Value = serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sid = sess["session"]["id"].as_str().unwrap();
+
+    let put_sd = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/sessions/{sid}/sysdesign"))
+                .header("content-type", "application/json")
+                .header("authorization", &fresh_bearer)
+                .body(Body::from(
+                    json!({
+                        "scenario_title": "Multi-Region Payments Ledger",
+                        "rubric_scores": {"requirements": 5, "data_model": 5, "scaling": 5, "failure_handling": 4},
+                        "leadership_scores": {"ownership": 5, "mentoring": 5},
+                        "notes": "Strong multi-region active-active ledger trade-offs."
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_sd.status(), StatusCode::OK);
+
+    let get_sd = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/sessions/{sid}/sysdesign"))
+                .header("authorization", &fresh_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_sd.status(), StatusCode::OK);
+    let sd: Value = serde_json::from_slice(&get_sd.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(sd["scenario_title"], "Multi-Region Payments Ledger");
+    assert_eq!(sd["leadership_score"], 5.0);
+}

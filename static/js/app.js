@@ -2612,9 +2612,9 @@ async function renderQuestionLibrary(initialFilter = {}) {
             <button class="dropdown-item" onclick="closeAllMenus(); runLiveBankValidation()">✓ ${esc(t("btn_validate"))}</button>
             <div class="dropdown-sep"></div>
             <button class="dropdown-item" onclick="closeAllMenus(); openImportBankModal()">📥 ${esc(t("btn_import"))}</button>
-            <a class="dropdown-item" href="/api/questions/export?format=yaml" download>📤 Export YAML</a>
-            <a class="dropdown-item" href="/api/questions/export?format=json" download>📤 Export JSON</a>
-            <a class="dropdown-item" href="/api/questions/export?format=csv" download>📤 Export CSV</a>
+            <a class="dropdown-item" href="/api/questions/export?format=yaml&token=${encodeURIComponent(state.token || "")}" download>📤 Export YAML</a>
+            <a class="dropdown-item" href="/api/questions/export?format=json&token=${encodeURIComponent(state.token || "")}" download>📤 Export JSON</a>
+            <a class="dropdown-item" href="/api/questions/export?format=csv&token=${encodeURIComponent(state.token || "")}" download>📤 Export CSV</a>
           </div>
         </div>
       </div>
@@ -3916,7 +3916,7 @@ window.applyLastBlueprintToInterview = async function () {
     planMap[t.topic_slug] = t;
   });
 
-  document.querySelectorAll(".st-topic-cb").forEach((cb) => {
+  document.querySelectorAll(".st-topic-chk").forEach((cb) => {
     const slug = cb.getAttribute("data-slug");
     const matched = planMap[slug];
     cb.checked = Boolean(matched);
@@ -3929,7 +3929,7 @@ window.applyLastBlueprintToInterview = async function () {
       if (sampEl && matched.sample_question_id) sampEl.value = matched.sample_question_id;
     }
   });
-  const budgetEl = document.getElementById("stBudget");
+  const budgetEl = document.getElementById("budgetInput");
   if (budgetEl && plan.time_budget_min) budgetEl.value = String(plan.time_budget_min);
   toast(`Applied Blueprint "${bp.title}" (${(plan.topics || []).length} categories + sample questions) ✓`);
 };
