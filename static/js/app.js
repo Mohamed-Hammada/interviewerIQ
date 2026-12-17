@@ -7,9 +7,14 @@ const state = {
   // Single unified language mode: 'en' (LTR), 'both' (LTR UI + EN/AR split), 'ar' (RTL)
   langMode: localStorage.getItem("iq_lang_mode") || "both",
   theme: localStorage.getItem("iq_theme") || "dark",
+  companyId: localStorage.getItem("iq_company_id") || "default-company",
+  interviewerId: localStorage.getItem("iq_interviewer_id") || "default-interviewer",
+  companies: [],
+  interviewers: [],
   currentView: "today",
   activeSessionId: localStorage.getItem("iq_active_session") || null,
   isLiveRunning: false,
+  timerPaused: false,
   compactMode: false,
   sessionDetail: null,
   activeSqIndex: -1,
@@ -67,7 +72,14 @@ function fmtClock(sec) {
 }
 
 async function api(path, opts = {}) {
-  const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+  const headers = Object.assign(
+    {
+      "Content-Type": "application/json",
+      "X-Company-Id": state.companyId,
+      "X-Interviewer-Id": state.interviewerId,
+    },
+    opts.headers || {}
+  );
   const res = await fetch(path, Object.assign({}, opts, { headers }));
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
@@ -123,6 +135,128 @@ function applyLocaleAndTheme() {
     liveNav.classList.toggle("hidden", !state.isLiveRunning);
   }
 }
+
+async function loadSaasContext() {
+  const companies = await api("/api/companies");
+  state.companies = companies;
+  if (!companies.some((c) => c.id === state.companyId) && companies.length > 0) {
+    state.companyId = companies[0].id;
+    localStorage.setItem("iq_company_id", state.companyId);
+  }
+
+  const interviewers = await api("/api/interviewers");
+  state.interviewers = interviewers;
+  if (!interviewers.some((i) => i.id === state.interviewerId) && interviewers.length > 0) {
+    state.interviewerId = interviewers[0].id;
+    localStorage.setItem("iq_interviewer_id", state.interviewerId);
+  }
+
+  const coSel = document.getElementById("companySelect");
+  if (coSel) {
+    coSel.innerHTML = companies
+      .map((c) => `<option value="${esc(c.id)}" ${c.id === state.companyId ? "selected" : ""}>🏢 ${esc(c.name)}</option>`)
+      .join("");
+  }
+  const ivSel = document.getElementById("interviewerSelect");
+  if (ivSel) {
+    ivSel.innerHTML = interviewers
+      .map((i) => `<option value="${esc(i.id)}" ${i.id === state.interviewerId ? "selected" : ""}>👤 ${esc(i.display_name)}</option>`)
+      .join("");
+  }
+}
+
+window.openCreateCompanyModal = function () {
+  const ar = isArUi();
+  openModal(
+    ar ? "إنشاء مساحة شركة جديدة (SaaS Tenant)" : "Create New Company Workspace (SaaS)",
+    `
+    <div class="form-group">
+      <label class="form-label">${ar ? "اسم الشركة" : "Company Name"}</label>
+      <input class="input" id="newCoName" placeholder="e.g. Nova FinTech" />
+    </div>
+    <div class="form-group">
+      <label class="form-label">${ar ? "الخطة" : "Plan"}</label>
+      <select class="select" id="newCoPlan">
+        <option value="standard">Standard</option>
+        <option value="pro">Pro</option>
+        <option value="enterprise">Enterprise</option>
+      </select>
+    </div>
+    <button class="btn btn-primary" id="createCoBtn">${ar ? "إنشاء والتبديل للشركة" : "Create & Switch Workspace"}</button>
+    `
+  );
+  document.getElementById("createCoBtn").addEventListener("click", async () => {
+    try {
+      const created = await api("/api/companies", {
+        method: "POST",
+        body: JSON.stringify({
+          name: document.getElementById("newCoName").value,
+          plan: document.getElementById("newCoPlan").value,
+        }),
+      });
+      state.companyId = created.id;
+      localStorage.setItem("iq_company_id", created.id);
+      state.activeSessionId = null;
+      state.isLiveRunning = false;
+      state.selectedCandidateId = null;
+      state.selectedReportSessionId = null;
+      await loadSaasContext();
+      closeModal();
+      toast(`Switched to ${created.name} ✓`);
+      navigate("today");
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+};
+
+window.openCreateInterviewerModal = function () {
+  const ar = isArUi();
+  openModal(
+    ar ? "إضافة محاور جديد في الشركة" : "Add Interviewer to Company",
+    `
+    <div class="form-group">
+      <label class="form-label">${ar ? "اسم المحاور" : "Interviewer Name"}</label>
+      <input class="input" id="newIvName" placeholder="e.g. Eng. Khaled Mansour" />
+    </div>
+    <div class="grid-2">
+      <div class="form-group">
+        <label class="form-label">${ar ? "البريد الإلكتروني (اختياري)" : "Email (Optional)"}</label>
+        <input class="input" id="newIvEmail" placeholder="khaled@company.com" />
+      </div>
+      <div class="form-group">
+        <label class="form-label">${ar ? "الدور" : "Role"}</label>
+        <select class="select" id="newIvRole">
+          <option value="interviewer">Interviewer</option>
+          <option value="lead">Tech Lead</option>
+          <option value="architect">Architect</option>
+          <option value="admin">Admin</option>
+        </select>
+      </div>
+    </div>
+    <button class="btn btn-primary" id="createIvBtn">${ar ? "إضافة وتفعيل المحاور" : "Add & Select Interviewer"}</button>
+    `
+  );
+  document.getElementById("createIvBtn").addEventListener("click", async () => {
+    try {
+      const created = await api("/api/interviewers", {
+        method: "POST",
+        body: JSON.stringify({
+          display_name: document.getElementById("newIvName").value,
+          email: document.getElementById("newIvEmail").value,
+          role: document.getElementById("newIvRole").value,
+        }),
+      });
+      state.interviewerId = created.id;
+      localStorage.setItem("iq_interviewer_id", created.id);
+      await loadSaasContext();
+      closeModal();
+      toast(`Active interviewer: ${created.display_name} ✓`);
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+};
 
 async function bootstrapReferenceData() {
   const [topics, templates, domains] = await Promise.all([
@@ -214,6 +348,7 @@ async function renderToday() {
         <div style="font-size:12.5px;color:var(--text-secondary);margin-top:3px;">
           ${ar ? `${item.evaluated_count} مقيّم من ${item.asked_count} سؤال` : `${item.evaluated_count} scored / ${item.asked_count} asked`}
           · <span class="ltr-num">${fmtClock(item.elapsed_sec)}</span>
+          ${item.interviewer_name ? `· 👤 ${esc(item.interviewer_name)}` : ""}
         </div>
       </div>
       <div style="display:flex;gap:8px;">
@@ -321,7 +456,11 @@ window.resumeSession = function (id) {
    ========================================================================== */
 async function renderStartInterview() {
   await bootstrapReferenceData();
-  const [candidates, dash] = await Promise.all([api("/api/candidates"), api("/api/dashboard")]);
+  const [candidates, dash, allQuestions] = await Promise.all([
+    api("/api/candidates"),
+    api("/api/dashboard"),
+    api("/api/questions"),
+  ]);
   const ar = isArUi();
   const box = document.getElementById("viewContainer");
 
@@ -341,15 +480,28 @@ async function renderStartInterview() {
             <span class="badge badge-level">${tp.default_time_budget_min}m</span>
           </div>
           <div style="font-size:12px;color:var(--text-secondary);margin-top:6px;">
-            ${topicCount} ${ar ? "مواضيع مهيأة مسبقاً" : "curated topics"} · ${esc(tp.target_role.toUpperCase())}
+            ${topicCount} ${ar ? "تصنيفات مقترحة" : "recommended categories"} · ${esc(tp.target_role.toUpperCase())}
           </div>
         </button>`;
     })
     .join("");
 
+  const byTopic = {};
+  allQuestions.forEach((q) => {
+    if (!byTopic[q.topic]) byTopic[q.topic] = [];
+    byTopic[q.topic].push(q);
+  });
+
   const topicRows = state.topics
-    .map(
-      (tp) => `
+    .map((tp) => {
+      const qs = byTopic[tp.slug] || [];
+      const sampleOpts = qs
+        .map(
+          (q) =>
+            `<option value="${esc(q.id)}">${esc(q.id)} (L${q.level}) — ${esc((ar ? q.ar.question : q.en.question).slice(0, 62))}…</option>`
+        )
+        .join("");
+      return `
       <tr>
         <td>
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
@@ -358,11 +510,8 @@ async function renderStartInterview() {
             <span class="badge badge-topic">${tp.question_count}</span>
           </label>
         </td>
-        <td style="width:110px;">
-          <input type="number" step="0.2" min="0.2" max="5" class="input st-topic-weight" data-slug="${esc(tp.slug)}" value="1.5" />
-        </td>
-        <td style="width:185px;">
-          <select class="select st-topic-lvl" data-slug="${esc(tp.slug)}">
+        <td style="width:165px;">
+          <select class="select st-topic-lvl" data-slug="${esc(tp.slug)}" style="padding:6px 8px;font-size:12.5px;">
             <option value="1">Level 1 · Basic</option>
             <option value="2">Level 2 · Practical</option>
             <option value="3" selected>Level 3 · Advanced</option>
@@ -370,28 +519,45 @@ async function renderStartInterview() {
             <option value="5">Level 5 · Architect</option>
           </select>
         </td>
-      </tr>`
-    )
+        <td style="min-width:250px;">
+          <select class="select st-topic-sample" data-slug="${esc(tp.slug)}" style="padding:6px 8px;font-size:12.2px;">
+            <option value="">${ar ? "✨ تلقائي (المحرك التكيفي)" : "✨ Auto (Adaptive Engine)"}</option>
+            ${sampleOpts}
+          </select>
+        </td>
+        <td style="width:82px;">
+          <input type="number" step="0.2" min="0.2" max="5" class="input st-topic-weight" data-slug="${esc(tp.slug)}" value="1.5" style="padding:6px 8px;font-size:12.5px;" />
+        </td>
+      </tr>`;
+    })
     .join("");
+
+  const activeIv = state.interviewers.find((i) => i.id === state.interviewerId);
+  const activeCo = state.companies.find((c) => c.id === state.companyId);
 
   const draftWarn =
     dash.stats.draft_questions > 0
       ? `<div class="alert-banner">
           ⚠ ${
             ar
-              ? `<strong>تنبيه قبل البدء:</strong> ${dash.stats.draft_questions} من ${dash.stats.total_questions} سؤالاً ما زالت مسودة (Draft) ولم تُراجع بعد.`
-              : `<strong>Pre-Interview Warning:</strong> ${dash.stats.draft_questions} of ${dash.stats.total_questions} questions in the bank are still marked <code>draft</code> (unreviewed).`
+              ? `<strong>تنبيه قبل البدء:</strong> ${dash.stats.draft_questions} من ${dash.stats.total_questions} سؤالاً ما زالت مسودة (Draft).`
+              : `<strong>Pre-Interview Notice:</strong> ${dash.stats.draft_questions} of ${dash.stats.total_questions} questions are still marked <code>draft</code>.`
           }
         </div>`
       : "";
 
   box.innerHTML = `
-    <div style="max-width:920px;margin-inline:auto;">
+    <div style="max-width:1040px;margin-inline:auto;">
       ${draftWarn}
 
       <div class="panel">
         <div class="panel-header">
-          <h2 class="panel-title">${ar ? "1. اختر المرشح ومستوى الدور" : "1. Pick Candidate & Role Preset"}</h2>
+          <div>
+            <h2 class="panel-title">${ar ? "إعداد مقابلة جديدة" : "Configure New Interview"}</h2>
+            <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">
+              🏢 ${esc(activeCo?.name || "Acme Engineering")} · 👤 ${ar ? "المحاور:" : "Interviewer:"} <strong>${esc(activeIv?.display_name || "Lead Interviewer")}</strong>
+            </div>
+          </div>
           <button class="btn btn-sm btn-ghost" onclick="navigate('today')">← ${ar ? "عودة" : "Back"}</button>
         </div>
 
@@ -420,30 +586,37 @@ async function renderStartInterview() {
           </div>
         </div>
 
-        <label class="form-label" style="margin-top:4px;display:block;">${ar ? "2. اختر قالب الدور الوظيفي" : "2. Choose Role Preset"}</label>
+        <label class="form-label" style="margin-top:4px;display:block;">${ar ? "1. اختر قالب الدور (يحدد التصنيفات المقترحة تلقائياً)" : "1. Role Preset (Pre-selects recommended categories)"}</label>
         <div class="role-cards" id="roleCards">${roleCardsHtml}</div>
 
-        <!-- Optional Customize Plan (no cramped side table or truncated dropdowns!) -->
-        <details style="margin-block:12px 20px;">
-          <summary style="cursor:pointer;font-weight:700;color:var(--accent);font-size:13.5px;">
-            ⚙ ${ar ? "تخصيص خطة المواضيع والأوزان ومستويات البداية (اختياري)" : "Customize Topic Plan, Weights & Starting Levels (Optional)"}
-          </summary>
-          <div class="table-scroll" style="margin-top:12px;max-height:360px;overflow-y:auto;">
+        <!-- Direct Category Selection & Sample Question Picker per Category -->
+        <div style="margin-block:12px 20px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+            <strong style="font-size:13.5px;color:var(--accent);">
+              🎯 ${ar ? "2. اختر التصنيفات للاختبار وحدد سؤالاً نموذجياً من كل تصنيف (اختياري)" : "2. Select Categories to Test & Pick Sample Question per Category"}
+            </strong>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-sm btn-ghost" id="btnSelectAllCats">${ar ? "تحديد الكل" : "Select All"}</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnClearCats">${ar ? "إلغاء الكل" : "Clear"}</button>
+            </div>
+          </div>
+          <div class="table-scroll" style="max-height:360px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:10px;">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>${ar ? "الموضوع" : "Topic"}</th>
-                  <th>${ar ? "الوزن" : "Weight"}</th>
+                  <th>${ar ? "التصنيف (Category)" : "Category"}</th>
                   <th>${ar ? "مستوى البداية" : "Start Level"}</th>
+                  <th>${ar ? "سؤال نموذجي (Sample Question)" : "Sample Question (Optional)"}</th>
+                  <th>${ar ? "الوزن" : "Weight"}</th>
                 </tr>
               </thead>
               <tbody>${topicRows}</tbody>
             </table>
           </div>
-        </details>
+        </div>
 
         <button class="btn btn-primary" style="width:100%;padding-block:12px;font-size:15px;" id="launchSessionBtn">
-          ⚡ ${ar ? "بدء المقابلة في وضع التركيز (Focus Cockpit)" : "Launch Focus Interview Cockpit"}
+          ⚡ ${ar ? "بدء المقابلة في وضع التركيز" : "Launch Live Interview"}
         </button>
       </div>
     </div>
@@ -474,9 +647,15 @@ async function renderStartInterview() {
   });
   syncTemplateToTable();
 
+  document.getElementById("btnSelectAllCats").addEventListener("click", () => {
+    document.querySelectorAll(".st-topic-chk").forEach((c) => (c.checked = true));
+  });
+  document.getElementById("btnClearCats").addEventListener("click", () => {
+    document.querySelectorAll(".st-topic-chk").forEach((c) => (c.checked = false));
+  });
+
   document.getElementById("existingCandSelect").addEventListener("change", (e) => {
-    const hasExisting = Boolean(e.target.value);
-    document.getElementById("candNameInput").disabled = hasExisting;
+    document.getElementById("candNameInput").disabled = Boolean(e.target.value);
   });
 
   document.getElementById("launchSessionBtn").addEventListener("click", async () => {
@@ -506,12 +685,20 @@ async function renderStartInterview() {
       }
 
       const chosenTopics = [];
+      const sampleQuestionIds = [];
       document.querySelectorAll(".st-topic-chk:checked").forEach((chk) => {
         const s = chk.getAttribute("data-slug");
         const w = Number(document.querySelector(`.st-topic-weight[data-slug="${s}"]`).value || 1.0);
         const l = Number(document.querySelector(`.st-topic-lvl[data-slug="${s}"]`).value || 2);
+        const sampleQ = document.querySelector(`.st-topic-sample[data-slug="${s}"]`)?.value;
         chosenTopics.push({ topic_slug: s, weight: w, start_level: l });
+        if (sampleQ) sampleQuestionIds.push(sampleQ);
       });
+
+      if (chosenTopics.length === 0) {
+        toast(ar ? "اختر تصنيفاً واحداً على الأقل" : "Please select at least one category to test");
+        return;
+      }
 
       const session = await api("/api/sessions", {
         method: "POST",
@@ -522,18 +709,20 @@ async function renderStartInterview() {
           ui_lang: state.langMode,
           time_budget_min: Number(document.getElementById("budgetInput").value || 60),
           topics: chosenTopics,
+          sample_question_ids: sampleQuestionIds,
         }),
       });
 
       state.activeSessionId = session.session.id;
-      state.activeSqIndex = -1;
+      state.activeSqIndex = 0;
       state.evalDraft = null;
       state.isLiveRunning = true;
+      state.timerPaused = false;
       localStorage.setItem("iq_active_session", state.activeSessionId);
       applyLocaleAndTheme();
 
-      // Auto-ask top opening suggestion
-      if (session.adaptive && session.adaptive.suggestions && session.adaptive.suggestions.length > 0) {
+      // If no explicit sample questions were chosen, ask top opening adaptive suggestion
+      if (sampleQuestionIds.length === 0 && session.adaptive?.suggestions?.length > 0) {
         await api(`/api/sessions/${state.activeSessionId}/ask`, {
           method: "POST",
           body: JSON.stringify({
@@ -584,7 +773,7 @@ function startSessionTimer() {
   clearInterval(state.timerHandle);
   if (!state.sessionDetail || state.sessionDetail.session.status === "completed") return;
   state.timerHandle = setInterval(() => {
-    if (!state.sessionDetail) return;
+    if (!state.sessionDetail || state.timerPaused) return;
     state.sessionDetail.session.elapsed_sec = (state.sessionDetail.session.elapsed_sec || 0) + 1;
     const el = document.getElementById("liveTimerChip");
     if (el) {
@@ -592,6 +781,12 @@ function startSessionTimer() {
     }
   }, 1000);
 }
+
+window.togglePauseTimer = function () {
+  state.timerPaused = !state.timerPaused;
+  paintFocusCockpit();
+  toast(state.timerPaused ? (isArUi() ? "تم إيقاف المؤقت مؤقتاً" : "Timer paused") : (isArUi() ? "استئناف المؤقت" : "Timer resumed"));
+};
 
 function initEvalDraftForQuestion(curSq) {
   if (!curSq) {
@@ -881,17 +1076,35 @@ function paintFocusCockpit() {
     })
     .join("");
 
+  const curTopicScoreObj = (d.live_scores?.topic_summaries || []).find((x) => x.topic_slug === d.current_topic_slug);
+  const liveCatAvg = curTopicScoreObj && curTopicScoreObj.mean_score !== null ? `${curTopicScoreObj.mean_score.toFixed(1)}/6` : null;
+
+  // Check if there is a next unrated queued sample question right in this session
+  const nextQueuedIdx = d.questions.findIndex((x, idx) => idx > state.activeSqIndex && !x.evaluation);
+  const reactiveNextLabel = (() => {
+    if (nextQueuedIdx >= 0) {
+      return ar ? `حفظ والتالي (Q${nextQueuedIdx + 1}) ↵` : `Save & Next (Q${nextQueuedIdx + 1}) ↵`;
+    }
+    if (ed && ed.is_skipped) return ar ? "تخطي والتالي ↵" : "Skip & Next ↵";
+    if (ed && ed.is_memorized) return ar ? "حفظ (حفظ نظري) ← أبسط ↵" : "Save · Step Down ↵";
+    if (ed && ed.score >= 5 && harderId) return ar ? "حفظ ← أصعب ↵" : "Save · Harder ↵";
+    if (ed && ed.score && ed.score <= 2 && easierId) return ar ? "حفظ ← أبسط ↵" : "Save · Easier ↵";
+    return topSug ? (ar ? "حفظ والتالي ↵" : "Save & Next ↵") : (ar ? "حفظ ✓" : "Save ✓");
+  })();
+
   box.innerHTML = `
     <div class="zen-shell">
-      <!-- Single Slim Header: Candidate · Timer · Topic Dropdown · Share · ⋯ · Finish -->
+      <!-- Single Slim Header: Candidate · Timer · Topic Dropdown · Live Score · Share · ⋯ · Finish -->
       <header class="zen-topbar">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-sm btn-ghost" onclick="navigate('today')" title="Exit to Today">← ${ar ? "خروج" : "Today"}</button>
           <strong style="font-size:15.5px;">${esc(s.candidate_name)}</strong>
           <span class="badge badge-level">${esc(s.target_role.toUpperCase())}</span>
-          <span class="timer-chip" id="liveTimerChip">${fmtClock(s.elapsed_sec)} / ${s.time_budget_min}:00</span>
+          <span class="timer-chip" id="liveTimerChip" style="cursor:pointer;" onclick="togglePauseTimer()" title="Click to Pause / Resume Timer">
+            ${state.timerPaused ? "⏸ " : ""}${fmtClock(s.elapsed_sec)} / ${s.time_budget_min}:00
+          </span>
 
-          <!-- Topics Dropdown with Progress -->
+          <!-- Topics Dropdown with Progress & Per-Topic Mean -->
           <div class="menu-wrap">
             <button class="btn btn-sm" onclick="toggleMenu('zenTopicsMenu', event)">
               ${esc(curTopicLabel)} ▾ <span class="ltr-num" style="color:var(--text-secondary)">${coveredCount}/${d.topics.length}</span>
@@ -900,6 +1113,9 @@ function paintFocusCockpit() {
               ${topicMenuItems}
             </div>
           </div>
+
+          <!-- Live Reactive Category Score Pill -->
+          ${liveCatAvg ? `<span class="badge badge-reviewed ltr-num" title="Live score for this category">${liveCatAvg}</span>` : ""}
 
           <!-- Asked Questions Jump Dropdown -->
           <div class="menu-wrap">
@@ -910,6 +1126,8 @@ function paintFocusCockpit() {
               ${qHistoryItems}
             </div>
           </div>
+
+          <span style="font-size:11.5px;color:var(--text-muted);" title="Interviewer">👤 ${esc(s.interviewer_name || "Interviewer")}</span>
         </div>
 
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -946,14 +1164,14 @@ function paintFocusCockpit() {
               <div class="zen-score-cluster">
                 <span style="font-size:12.5px;font-weight:700;color:var(--text-secondary);">${ar ? "الدرجة:" : "Score:"}</span>
                 <div class="zen-score-nums">${scorePills}</div>
-                <button type="button" class="flag-btn ${ed.is_memorized ? "active-memo" : ""}" id="flagMemoBtn" style="padding:6px 10px;">
+                <button type="button" class="flag-btn ${ed.is_memorized ? "active-memo" : ""}" id="flagMemoBtn" style="padding:6px 10px;" title="Shortcut: M">
                   ⚑ ${ar ? "حفظ" : "Memorized"}
                 </button>
-                <button type="button" class="flag-btn ${ed.is_skipped ? "active-skip" : ""}" id="flagSkipBtn" style="padding:6px 10px;">
+                <button type="button" class="flag-btn ${ed.is_skipped ? "active-skip" : ""}" id="flagSkipBtn" style="padding:6px 10px;" title="Shortcut: S">
                   ${ar ? "تخطي" : "Skip"}
                 </button>
-                <button class="btn btn-sm btn-primary" id="saveAndNextBtn" style="padding:7px 14px;" title="${topSug ? esc(ar ? topSug.reason_ar : topSug.reason_en) : ""}">
-                  ${topSug ? (ar ? "حفظ والتالي ↵" : "Save & Next ↵") : (ar ? "حفظ ✓" : "Save ✓")}
+                <button class="btn btn-sm btn-primary" id="saveAndNextBtn" style="padding:7px 14px;" title="${topSug ? esc(ar ? topSug.reason_ar : topSug.reason_en) : "Ctrl+Enter"}">
+                  ${esc(reactiveNextLabel)}
                 </button>
               </div>
 
@@ -1197,7 +1415,16 @@ async function submitEvaluation(advanceToNext) {
     );
     state.sessionDetail = updated;
 
-    if (advanceToNext && updated.adaptive?.suggestions?.length > 0 && !updated.adaptive.should_close_topic) {
+    // If interviewer pre-selected sample questions, step to the next unrated sample question first!
+    const nextQueuedIdx = updated.questions.findIndex((x, idx) => idx > state.activeSqIndex && !x.evaluation);
+    if (advanceToNext && nextQueuedIdx >= 0) {
+      state.activeSqIndex = nextQueuedIdx;
+      state.evalDraft = null;
+      state.zenDrawer = null;
+      paintFocusCockpit();
+      broadcastCandidateSync();
+      toast(isArUi() ? `تم الحفظ والانتقال للسؤال التالي (Q${nextQueuedIdx + 1})` : `Saved & moved to queued sample Q${nextQueuedIdx + 1}`);
+    } else if (advanceToNext && updated.adaptive?.suggestions?.length > 0 && !updated.adaptive.should_close_topic) {
       const nextId = updated.adaptive.suggestions[0].question_id;
       await window.askQuestionById(nextId, "suggested");
       toast(isArUi() ? `تم الحفظ والانتقال إلى ${nextId}` : `Saved & advanced to ${nextId}`);
@@ -1332,7 +1559,10 @@ async function renderInterviewsWorkspace(params = {}) {
           ${ar ? `تقارير الأدلة (${sessions.length})` : `Evidence Reports (${sessions.length})`}
         </button>
       </div>
-      <button class="btn btn-sm btn-primary" onclick="navigate('start')">▶ ${esc(t("btn_new_interview"))}</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-sm" onclick="openCandidateEditorModal(null)">+ ${ar ? "مرشح جديد" : "Add Candidate"}</button>
+        <button class="btn btn-sm btn-primary" onclick="navigate('start')">▶ ${esc(t("btn_new_interview"))}</button>
+      </div>
     </div>
     <div id="interviewsBody"></div>
   `;
@@ -1376,7 +1606,10 @@ async function renderCandidatesMasterDetail(candidates, sessions) {
     .join("");
 
   const cand = candidates.find((c) => c.id === state.selectedCandidateId);
-  const candSessions = sessions.filter((s) => s.candidate_id === cand.id);
+  const candHistory = await api(`/api/candidates/${encodeURIComponent(cand.id)}`);
+  const candSessions = candHistory.sessions || [];
+  const catScores = candHistory.category_scores || [];
+  const scoredQuestions = candHistory.scored_questions || [];
 
   const sessRows = candSessions
     .map(
@@ -1384,15 +1617,53 @@ async function renderCandidatesMasterDetail(candidates, sessions) {
       <tr>
         <td><span class="badge badge-level">${esc(s.target_role)}</span></td>
         <td><span class="badge ${s.status === "completed" ? "badge-reviewed" : "badge-draft"}">${esc(s.status)}</span></td>
+        <td>👤 ${esc(s.interviewer_name || "Interviewer")}</td>
         <td>${s.evaluated_count} / ${s.asked_count}</td>
         <td>${esc(s.final_recommendation || "—")}</td>
-        <td style="font-size:12px;color:var(--text-secondary)">${esc(s.started_at)}</td>
         <td>
           <div style="display:flex;gap:6px;">
-            <button class="btn btn-sm btn-primary" onclick="resumeSession('${esc(s.id)}')">${ar ? "فتح" : "Open"}</button>
+            <button class="btn btn-sm btn-primary" onclick="resumeSession('${esc(s.id)}')">${s.status === "active" ? (ar ? "استئناف" : "Resume") : (ar ? "فتح" : "Open")}</button>
             <button class="btn btn-sm btn-ghost" onclick="navigate('interviews', {tab:'reports', sessionId:'${esc(s.id)}'})">${ar ? "التقرير" : "Report"}</button>
           </div>
         </td>
+      </tr>`
+    )
+    .join("");
+
+  const catCardsHtml = catScores
+    .map((cs) => {
+      const pct = Math.min(100, Math.round((cs.mean_score / 6) * 100));
+      return `
+        <div class="lang-box" style="padding:11px 14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <strong style="font-size:13px;">${esc(ar ? cs.topic_name_ar : cs.topic_name_en)}</strong>
+            <span class="badge badge-reviewed ltr-num">${Number(cs.mean_score).toFixed(2)} / 6</span>
+          </div>
+          <div class="meter-track"><div class="meter-fill" style="width:${pct}%"></div></div>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-top:5px;">
+            ${cs.count} ${ar ? "أسئلة مقيّمة" : "scored Qs"} · ${ar ? "السقف" : "Ceiling"} L${cs.ceiling_level}
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  const scoredQRows = scoredQuestions
+    .map(
+      (sq) => `
+      <tr>
+        <td><code dir="ltr">${esc(sq.question_id)}</code></td>
+        <td><span class="badge badge-topic">${esc(ar ? sq.topic_name_ar : sq.topic_name_en)}</span></td>
+        <td><span class="badge badge-level">L${sq.level}</span></td>
+        <td>
+          ${
+            sq.outcome === "NO_ANSWER"
+              ? `<span class="badge badge-draft">Skipped</span>`
+              : `<strong class="ltr-num">${sq.score} / 6</strong>`
+          }
+          ${sq.memorization_flag !== "none" ? `<span class="badge badge-low">⚑ ${esc(sq.memorization_flag)}</span>` : ""}
+        </td>
+        <td style="font-size:12px;">👤 ${esc(sq.interviewer_name)}</td>
+        <td style="font-size:12.5px;color:var(--text-secondary);max-width:260px;">${esc(sq.notes || "—")}</td>
       </tr>`
     )
     .join("");
@@ -1405,29 +1676,54 @@ async function renderCandidatesMasterDetail(candidates, sessions) {
           <div>
             <h2 style="margin:0;">${esc(cand.display_name)}</h2>
             <div style="font-size:12.5px;color:var(--text-secondary);margin-top:3px;">
-              Target: <strong>${esc(cand.target_role.toUpperCase())}</strong> ${cand.years_experience ? `· ${cand.years_experience} years experience` : ""} · Added ${esc(cand.created_at)}
+              Target: <strong>${esc(cand.target_role.toUpperCase())}</strong> ${cand.years_experience ? `· ${cand.years_experience}y exp` : ""} ${cand.reference_code ? `· ${esc(cand.reference_code)}` : ""}
             </div>
+            ${cand.notes ? `<div style="font-size:12px;color:var(--text-muted);margin-top:3px;">${esc(cand.notes)}</div>` : ""}
           </div>
-          <!-- Delete safely tucked inside overflow ⋯ menu! -->
-          <div class="menu-wrap">
-            <button class="btn btn-sm" onclick="toggleMenu('candActionMenu', event)">⋯</button>
-            <div class="dropdown-panel hidden" id="candActionMenu">
-              <button class="dropdown-item" onclick="closeAllMenus(); navigate('start')">▶ ${ar ? "بدء مقابلة جديدة لهذا المرشح" : "Start New Session"}</button>
-              <div class="dropdown-sep"></div>
-              <button class="dropdown-item danger" onclick="closeAllMenus(); confirmDeleteCandidate('${esc(cand.id)}', '${esc(cand.display_name)}')">
-                🗑 ${ar ? "حذف المرشح وجميع بياناته" : "Delete Candidate & All Data"}
-              </button>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button class="btn btn-sm" onclick='openCandidateEditorModal(${JSON.stringify(cand).replace(/'/g, "&#39;")})'>✎ ${ar ? "تعديل" : "Edit"}</button>
+            <div class="menu-wrap">
+              <button class="btn btn-sm" onclick="toggleMenu('candActionMenu', event)">⋯</button>
+              <div class="dropdown-panel hidden" id="candActionMenu">
+                <button class="dropdown-item" onclick="closeAllMenus(); navigate('start')">▶ ${ar ? "بدء مقابلة جديدة" : "Start New Session"}</button>
+                <div class="dropdown-sep"></div>
+                <button class="dropdown-item danger" onclick="closeAllMenus(); confirmDeleteCandidate('${esc(cand.id)}', '${esc(cand.display_name)}')">
+                  🗑 ${ar ? "حذف المرشح وجميع بياناته" : "Delete Candidate & All Data"}
+                </button>
+              </div>
             </div>
           </div>
         </div>
 
-        <h3 style="margin:0 0 10px;font-size:14.5px;">${ar ? "سجل المقابلات" : "Interview Sessions History"}</h3>
+        <!-- 1. Score Per Category -->
+        <h3 style="margin:0 0 10px;font-size:14.5px;">${ar ? "الدرجات حسب التصنيف (Score per Category)" : "Score per Category"}</h3>
+        ${
+          catScores.length === 0
+            ? `<p style="color:var(--text-secondary);font-size:13px;margin-bottom:16px;">${ar ? "لم تُسجّل درجات تصنيفات بعد." : "No scored categories yet."}</p>`
+            : `<div class="grid-2" style="margin-bottom:18px;">${catCardsHtml}</div>`
+        }
+
+        <!-- 2. Every Question Scored for this Candidate -->
+        <h3 style="margin:0 0 10px;font-size:14.5px;">${ar ? `الأسئلة المقيّمة لهذا المرشح (${scoredQuestions.length})` : `Scored Questions for Candidate (${scoredQuestions.length})`}</h3>
+        ${
+          scoredQuestions.length === 0
+            ? `<p style="color:var(--text-secondary);font-size:13px;margin-bottom:18px;">${ar ? "لا توجد أسئلة مقيّمة بعد." : "No scored questions yet."}</p>`
+            : `<div class="table-scroll" style="margin-bottom:20px;">
+                <table class="data-table">
+                  <thead><tr><th>Question</th><th>Category</th><th>Lvl</th><th>Score</th><th>Interviewer</th><th>Notes</th></tr></thead>
+                  <tbody>${scoredQRows}</tbody>
+                </table>
+              </div>`
+        }
+
+        <!-- 3. Interview Sessions History -->
+        <h3 style="margin:0 0 10px;font-size:14.5px;">${ar ? "سجل الجلسات (استئناف أو عرض التقرير)" : "Interview Sessions History"}</h3>
         ${
           candSessions.length === 0
-            ? `<p style="color:var(--text-secondary)">${ar ? "لا توجد جلسات مسجلة لهذا المرشح بعد." : "No interview sessions recorded for this candidate yet."}</p>`
+            ? `<p style="color:var(--text-secondary)">${ar ? "لا توجد جلسات مسجلة بعد." : "No interview sessions recorded yet."}</p>`
             : `<div class="table-scroll">
                 <table class="data-table">
-                  <thead><tr><th>Role</th><th>Status</th><th>Scored</th><th>Decision</th><th>Date</th><th></th></tr></thead>
+                  <thead><tr><th>Role</th><th>Status</th><th>Interviewer</th><th>Scored</th><th>Decision</th><th></th></tr></thead>
                   <tbody>${sessRows}</tbody>
                 </table>
               </div>`
@@ -1436,6 +1732,65 @@ async function renderCandidatesMasterDetail(candidates, sessions) {
     </div>
   `;
 }
+
+window.openCandidateEditorModal = function (cand) {
+  const ar = isArUi();
+  const isEdit = Boolean(cand && cand.id);
+  openModal(
+    isEdit ? (ar ? "تعديل بيانات المرشح" : "Edit Candidate") : (ar ? "إضافة مرشح جديد" : "Add New Candidate"),
+    `
+    <div class="form-group">
+      <label class="form-label">${ar ? "الاسم أو الرمز" : "Candidate Name / Alias"}</label>
+      <input class="input" id="ceName" value="${esc(cand?.display_name || "")}" placeholder="e.g. Omar Hassan" />
+    </div>
+    <div class="grid-2">
+      <div class="form-group">
+        <label class="form-label">${ar ? "الدور المستهدف" : "Target Role"}</label>
+        <select class="select" id="ceRole">
+          ${["backend", "senior", "lead", "architect"].map((r) => `<option value="${r}" ${(cand?.target_role || "senior") === r ? "selected" : ""}>${r.toUpperCase()}</option>`).join("")}
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label">${ar ? "سنوات الخبرة" : "Years of Experience"}</label>
+        <input type="number" min="0" max="40" class="input" id="ceExp" value="${cand?.years_experience ?? ""}" />
+      </div>
+    </div>
+    <div class="form-group">
+      <label class="form-label">${ar ? "رمز المرجع (اختياري)" : "Reference Code (Optional)"}</label>
+      <input class="input" id="ceRef" value="${esc(cand?.reference_code || "")}" />
+    </div>
+    <div class="form-group">
+      <label class="form-label">${ar ? "ملاحظات" : "Notes"}</label>
+      <textarea class="textarea" id="ceNotes">${esc(cand?.notes || "")}</textarea>
+    </div>
+    <button class="btn btn-primary" id="ceSaveBtn">${isEdit ? (ar ? "حفظ التعديلات" : "Save Changes") : (ar ? "إضافة المرشح" : "Create Candidate")}</button>
+    `
+  );
+  document.getElementById("ceSaveBtn").addEventListener("click", async () => {
+    try {
+      const expRaw = document.getElementById("ceExp").value;
+      const payload = {
+        display_name: document.getElementById("ceName").value,
+        target_role: document.getElementById("ceRole").value,
+        years_experience: expRaw ? Number(expRaw) : null,
+        reference_code: document.getElementById("ceRef").value,
+        notes: document.getElementById("ceNotes").value,
+      };
+      if (isEdit) {
+        await api(`/api/candidates/${encodeURIComponent(cand.id)}`, { method: "PUT", body: JSON.stringify(payload) });
+        toast(ar ? "تم تحديث بيانات المرشح ✓" : "Candidate updated ✓");
+      } else {
+        const created = await api("/api/candidates", { method: "POST", body: JSON.stringify(payload) });
+        state.selectedCandidateId = created.id;
+        toast(ar ? "تمت إضافة المرشح ✓" : "Candidate created ✓");
+      }
+      closeModal();
+      renderInterviewsWorkspace({ tab: "candidates" });
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+};
 
 window.selectCandidateInWorkspace = function (id) {
   state.selectedCandidateId = id;
@@ -1592,6 +1947,9 @@ async function renderReportDetailPane(sessions, selectedId) {
       </div>
 
       <div class="lang-box" style="margin-bottom:18px;">
+        <div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:6px;">
+          🏢 <strong>${esc(rep.company_name || "Acme Engineering")}</strong> · 👤 ${ar ? "أجرى المقابلة:" : "Conducted by:"} <strong>${esc(rep.interviewer_name || "Interviewer")}</strong>
+        </div>
         <div><strong>${ar ? "المستوى المقترح بالأدلة:" : "Evidence-Based Recommended Level:"}</strong> <span class="badge badge-reviewed">${esc(sc.recommended_role_level)}</span> — ${esc(ar ? sc.recommended_role_evidence_ar : sc.recommended_role_evidence_en)}</div>
         <div style="margin-top:6px;"><strong>${ar ? "قرار المحاور:" : "Interviewer Decision:"}</strong> <span class="badge badge-level">${esc(rep.final_recommendation || "Pending")}</span> — ${esc(rep.final_rationale || "—")}</div>
       </div>
@@ -2395,7 +2753,28 @@ window.openImportBankModal = function () {
    ========================================================================== */
 document.addEventListener("DOMContentLoaded", async () => {
   applyLocaleAndTheme();
+  await loadSaasContext();
   await bootstrapReferenceData();
+
+  document.getElementById("companySelect")?.addEventListener("change", async (e) => {
+    state.companyId = e.target.value;
+    localStorage.setItem("iq_company_id", state.companyId);
+    state.activeSessionId = null;
+    state.isLiveRunning = false;
+    state.selectedCandidateId = null;
+    state.selectedReportSessionId = null;
+    await loadSaasContext();
+    await bootstrapReferenceData();
+    applyLocaleAndTheme();
+    navigate("today");
+  });
+
+  document.getElementById("interviewerSelect")?.addEventListener("change", (e) => {
+    state.interviewerId = e.target.value;
+    localStorage.setItem("iq_interviewer_id", state.interviewerId);
+    const iv = state.interviewers.find((i) => i.id === state.interviewerId);
+    if (iv) toast(`Active interviewer: ${iv.display_name}`);
+  });
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => navigate(btn.getAttribute("data-view")));
@@ -2435,11 +2814,31 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
     const tag = (e.target && e.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-    if (state.currentView === "active" && state.evalDraft && /^[1-6]$/.test(e.key)) {
-      syncDraftFromDom();
-      state.evalDraft.is_skipped = false;
-      state.evalDraft.score = Number(e.key);
-      paintFocusCockpit();
+    if (state.currentView === "active" && state.evalDraft) {
+      if (/^[1-6]$/.test(e.key)) {
+        syncDraftFromDom();
+        state.evalDraft.is_skipped = false;
+        state.evalDraft.score = Number(e.key);
+        paintFocusCockpit();
+      } else if (e.key.toLowerCase() === "m") {
+        syncDraftFromDom();
+        state.evalDraft.is_memorized = !state.evalDraft.is_memorized;
+        if (state.evalDraft.is_memorized) {
+          state.evalDraft.is_skipped = false;
+          if (!state.evalDraft.score) state.evalDraft.score = 2;
+        }
+        paintFocusCockpit();
+      } else if (e.key.toLowerCase() === "s") {
+        syncDraftFromDom();
+        state.evalDraft.is_skipped = !state.evalDraft.is_skipped;
+        if (state.evalDraft.is_skipped) {
+          state.evalDraft.is_memorized = false;
+          state.evalDraft.score = null;
+        }
+        paintFocusCockpit();
+      } else if (e.key === "Enter" && e.ctrlKey) {
+        submitEvaluation(true);
+      }
     }
   });
 

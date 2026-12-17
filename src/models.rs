@@ -158,6 +158,52 @@ pub struct SubtopicDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompanyDto {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub plan: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateCompanyReq {
+    pub name: String,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default = "default_plan")]
+    pub plan: String,
+}
+
+fn default_plan() -> String {
+    "standard".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InterviewerDto {
+    pub id: String,
+    pub company_id: String,
+    pub display_name: String,
+    pub email: String,
+    pub role: String,
+    pub preferred_lang: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateInterviewerReq {
+    pub display_name: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default = "default_interviewer_role")]
+    pub role: String,
+}
+
+fn default_interviewer_role() -> String {
+    "interviewer".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CandidateDto {
     pub id: String,
     pub display_name: String,
@@ -172,6 +218,17 @@ pub struct CandidateDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateCandidateReq {
+    pub display_name: String,
+    pub target_role: String,
+    pub years_experience: Option<i32>,
+    #[serde(default)]
+    pub reference_code: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateCandidateReq {
     pub display_name: String,
     pub target_role: String,
     pub years_experience: Option<i32>,
@@ -236,6 +293,9 @@ pub struct StartSessionReq {
     /// Optional explicit topic configs: slug -> (weight, start_level)
     #[serde(default)]
     pub topics: Vec<SessionTopicInit>,
+    /// Optional interviewer-selected sample questions per category
+    #[serde(default)]
+    pub sample_question_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

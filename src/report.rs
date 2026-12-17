@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FullReportPayload {
     pub session_id: String,
+    pub company_name: String,
+    pub interviewer_name: String,
     pub candidate_name: String,
     pub target_role: String,
     pub started_at: String,
@@ -28,6 +30,7 @@ pub fn render_markdown_report(p: &FullReportPayload, lang: &str) -> String {
 
     if ar {
         out.push_str(&format!("# تقرير المقابلة التقنية — {}\n\n", p.candidate_name));
+        out.push_str(&format!("- **الشركة:** `{}` | **المحاور:** `{}`\n", p.company_name, p.interviewer_name));
         out.push_str(&format!("- **معرّف الجلسة:** `{}`\n", p.session_id));
         out.push_str(&format!("- **الدور المستهدف:** `{}`\n", p.target_role));
         out.push_str(&format!("- **تاريخ البدء:** `{}`\n", p.started_at));
@@ -171,6 +174,7 @@ pub fn render_markdown_report(p: &FullReportPayload, lang: &str) -> String {
             "# Technical Interview Evidence Report — {}\n\n",
             p.candidate_name
         ));
+        out.push_str(&format!("- **Company:** `{}` | **Interviewer:** `{}`\n", p.company_name, p.interviewer_name));
         out.push_str(&format!("- **Session ID:** `{}`\n", p.session_id));
         out.push_str(&format!("- **Target Role:** `{}`\n", p.target_role));
         out.push_str(&format!("- **Started At:** `{}`\n", p.started_at));

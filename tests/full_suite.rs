@@ -499,6 +499,7 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
 
     // 7. Delete candidate cascade
     let del_resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("DELETE")
@@ -509,4 +510,122 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
         .await
         .unwrap();
     assert_eq!(del_resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_saas_company_isolation_interviewer_attribution_and_candidate_edit() {
+    let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
+    bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
+    let app = build_app(pool, Path::new("static"));
+
+    // 1. Create a second SaaS company ("Nova FinTech")
+    let co_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/companies")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"name": "Nova FinTech", "plan": "enterprise"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(co_resp.status(), StatusCode::OK);
+    let nova: Value = serde_json::from_slice(&co_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let nova_id = nova["id"].as_str().unwrap().to_string();
+
+    // 2. Add an interviewer under Nova FinTech
+    let iv_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/interviewers")
+                .header("content-type", "application/json")
+                .header("x-company-id", &nova_id)
+                .body(Body::from(json!({"display_name": "Hossam El-Sayed", "email": "hossam@nova.io", "role": "staff"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(iv_resp.status(), StatusCode::OK);
+    let iv: Value = serde_json::from_slice(&iv_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let iv_id = iv["id"].as_str().unwrap().to_string();
+
+    // 3. Create & edit candidate under Nova FinTech
+    let c_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("x-company-id", &nova_id)
+                .body(Body::from(json!({"display_name": "Youssef T.", "target_role": "backend", "years_experience": 4}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand_id = cand["id"].as_str().unwrap().to_string();
+
+    let edit_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/candidates/{cand_id}"))
+                .header("content-type", "application/json")
+                .header("x-company-id", &nova_id)
+                .body(Body::from(json!({"display_name": "Youssef Tarek", "target_role": "senior", "years_experience": 6}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(edit_resp.status(), StatusCode::OK);
+
+    // 4. Verify strict SaaS isolation: default-company MUST NOT see Nova FinTech's candidate!
+    let def_list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/candidates")
+                .header("x-company-id", "default-company")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let def_list: Value = serde_json::from_slice(&def_list_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(def_list.as_array().unwrap().len(), 0);
+
+    // 5. Start session with interviewer attribution + sample questions per category
+    let sess_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sessions")
+                .header("content-type", "application/json")
+                .header("x-company-id", &nova_id)
+                .header("x-interviewer-id", &iv_id)
+                .body(Body::from(
+                    json!({
+                        "candidate_id": cand_id,
+                        "target_role": "senior",
+                        "topics": [{"topic_slug": "java-core", "weight": 2.0, "start_level": 3}, {"topic_slug": "databases", "weight": 1.5, "start_level": 3}],
+                        "sample_question_ids": ["JAVA-CONC-L3-04", "DB-TX-L3-03"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sess_resp.status(), StatusCode::OK);
+    let sess: Value = serde_json::from_slice(&sess_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(sess["session"]["interviewer_name"], "Hossam El-Sayed");
+    assert_eq!(sess["session"]["company_name"], "Nova FinTech");
+    assert_eq!(sess["questions"].as_array().unwrap().len(), 2);
 }

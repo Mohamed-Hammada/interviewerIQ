@@ -26,8 +26,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+fn tenant_context(headers: &HeaderMap) -> (String, String) {
+    let company_id = headers
+        .get("x-company-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "default-company".to_string());
+    let interviewer_id = headers
+        .get("x-interviewer-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "default-interviewer".to_string());
+    (company_id, interviewer_id)
+}
+
 pub fn api_router(pool: DbPool) -> Router {
     Router::new()
+        .route("/api/companies", get(list_companies).post(create_company))
+        .route("/api/interviewers", get(list_interviewers).post(create_interviewer))
         .route("/api/dashboard", get(get_dashboard))
         .route("/api/topics", get(list_topics).post(create_topic))
         .route("/api/topics/:slug/subtopics", post(create_subtopic))
@@ -40,7 +58,12 @@ pub fn api_router(pool: DbPool) -> Router {
         .route("/api/questions/:id", get(get_question).put(update_question).delete(retire_question))
         .route("/api/questions/:id/review", post(mark_question_reviewed))
         .route("/api/candidates", get(list_candidates).post(create_candidate))
-        .route("/api/candidates/:id", get(get_candidate_history).delete(delete_candidate))
+        .route(
+            "/api/candidates/:id",
+            get(get_candidate_history)
+                .put(update_candidate)
+                .delete(delete_candidate),
+        )
         .route("/api/sessions", get(list_sessions).post(start_session))
         .route("/api/sessions/:id", get(get_session_detail))
         .route("/api/sessions/:id/ask", post(ask_session_question))
@@ -57,41 +80,166 @@ pub fn api_router(pool: DbPool) -> Router {
         .with_state(pool)
 }
 
-async fn get_dashboard(State(pool): State<DbPool>) -> AppResult<Json<Value>> {
+async fn list_companies(State(pool): State<DbPool>) -> AppResult<Json<Vec<CompanyDto>>> {
     let conn = pool.conn.lock().unwrap();
-    let total_questions: i64 =
-        conn.query_row("SELECT COUNT(*) FROM question WHERE status != 'retired'", [], |r| r.get(0))?;
-    let draft_questions: i64 =
-        conn.query_row("SELECT COUNT(*) FROM question WHERE status = 'draft'", [], |r| r.get(0))?;
-    let reviewed_questions: i64 =
-        conn.query_row("SELECT COUNT(*) FROM question WHERE status = 'reviewed'", [], |r| r.get(0))?;
-    let needs_ver: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM question WHERE needs_verification = 1 AND status != 'retired'",
-        [],
+    let mut stmt = conn.prepare(
+        "SELECT id, slug, name, plan, created_at FROM company ORDER BY created_at ASC",
+    )?;
+    let list = stmt
+        .query_map([], |r| {
+            Ok(CompanyDto {
+                id: r.get(0)?,
+                slug: r.get(1)?,
+                name: r.get(2)?,
+                plan: r.get(3)?,
+                created_at: r.get(4)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(list))
+}
+
+async fn create_company(
+    State(pool): State<DbPool>,
+    Json(req): Json<CreateCompanyReq>,
+) -> AppResult<Json<CompanyDto>> {
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::Validation("Company name is required".into()));
+    }
+    let slug = if req.slug.trim().is_empty() {
+        sanitize_slug(&name)
+    } else {
+        sanitize_slug(&req.slug)
+    };
+    let id = new_id();
+    let now = now_iso();
+    let conn = pool.conn.lock().unwrap();
+    conn.execute(
+        "INSERT INTO company (id, slug, name, plan, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, slug, name, req.plan, now],
+    )?;
+    // Seed a default interviewer for the new SaaS tenant
+    conn.execute(
+        "INSERT INTO interviewer (id, company_id, display_name, email, role, preferred_lang, created_at)
+         VALUES (?1, ?2, ?3, '', 'admin', 'both', ?4)",
+        params![new_id(), id, format!("{name} Lead Interviewer"), now],
+    )?;
+    Ok(Json(CompanyDto {
+        id,
+        slug,
+        name,
+        plan: req.plan,
+        created_at: now,
+    }))
+}
+
+async fn list_interviewers(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Vec<InterviewerDto>>> {
+    let (company_id, _) = tenant_context(&headers);
+    let conn = pool.conn.lock().unwrap();
+    let mut stmt = conn.prepare(
+        "SELECT id, company_id, display_name, email, role, preferred_lang, created_at
+         FROM interviewer WHERE company_id = ?1 ORDER BY created_at ASC",
+    )?;
+    let list = stmt
+        .query_map(params![company_id], |r| {
+            Ok(InterviewerDto {
+                id: r.get(0)?,
+                company_id: r.get(1)?,
+                display_name: r.get(2)?,
+                email: r.get(3)?,
+                role: r.get(4)?,
+                preferred_lang: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(list))
+}
+
+async fn create_interviewer(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Json(req): Json<CreateInterviewerReq>,
+) -> AppResult<Json<InterviewerDto>> {
+    let (company_id, _) = tenant_context(&headers);
+    let name = req.display_name.trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::Validation("Interviewer name is required".into()));
+    }
+    let id = new_id();
+    let now = now_iso();
+    let conn = pool.conn.lock().unwrap();
+    conn.execute(
+        "INSERT INTO interviewer (id, company_id, display_name, email, role, preferred_lang, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'both', ?6)",
+        params![id, company_id, name, req.email.trim(), req.role.trim(), now],
+    )?;
+    Ok(Json(InterviewerDto {
+        id,
+        company_id,
+        display_name: name,
+        email: req.email.trim().to_string(),
+        role: req.role.trim().to_string(),
+        preferred_lang: "both".into(),
+        created_at: now,
+    }))
+}
+
+async fn get_dashboard(State(pool): State<DbPool>, headers: HeaderMap) -> AppResult<Json<Value>> {
+    let (company_id, _) = tenant_context(&headers);
+    let conn = pool.conn.lock().unwrap();
+    let total_questions: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM question WHERE status != 'retired' AND (company_id = 'global' OR company_id = ?1)",
+        params![company_id],
         |r| r.get(0),
     )?;
-    let total_candidates: i64 =
-        conn.query_row("SELECT COUNT(*) FROM candidate", [], |r| r.get(0))?;
+    let draft_questions: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM question WHERE status = 'draft' AND (company_id = 'global' OR company_id = ?1)",
+        params![company_id],
+        |r| r.get(0),
+    )?;
+    let reviewed_questions: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM question WHERE status = 'reviewed' AND (company_id = 'global' OR company_id = ?1)",
+        params![company_id],
+        |r| r.get(0),
+    )?;
+    let needs_ver: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM question WHERE needs_verification = 1 AND status != 'retired' AND (company_id = 'global' OR company_id = ?1)",
+        params![company_id],
+        |r| r.get(0),
+    )?;
+    let total_candidates: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM candidate WHERE company_id = ?1",
+        params![company_id],
+        |r| r.get(0),
+    )?;
     let active_sessions: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM interview_session WHERE status = 'active'",
-        [],
+        "SELECT COUNT(*) FROM interview_session WHERE status = 'active' AND company_id = ?1",
+        params![company_id],
         |r| r.get(0),
     )?;
     let completed_sessions: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM interview_session WHERE status = 'completed'",
-        [],
+        "SELECT COUNT(*) FROM interview_session WHERE status = 'completed' AND company_id = ?1",
+        params![company_id],
         |r| r.get(0),
     )?;
 
     let mut stmt = conn.prepare(
         "SELECT s.id, c.display_name, s.target_role, s.status, s.started_at, s.final_recommendation,
-                (SELECT COUNT(*) FROM session_question sq WHERE sq.session_id = s.id)
+                (SELECT COUNT(*) FROM session_question sq WHERE sq.session_id = s.id),
+                COALESCE(i.display_name, 'Interviewer')
          FROM interview_session s
          JOIN candidate c ON c.id = s.candidate_id
+         LEFT JOIN interviewer i ON i.id = s.interviewer_id
+         WHERE s.company_id = ?1
          ORDER BY s.started_at DESC LIMIT 8",
     )?;
     let recent: Vec<Value> = stmt
-        .query_map([], |r| {
+        .query_map(params![company_id], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?,
                 "candidate_name": r.get::<_, String>(1)?,
@@ -100,12 +248,14 @@ async fn get_dashboard(State(pool): State<DbPool>) -> AppResult<Json<Value>> {
                 "started_at": r.get::<_, String>(4)?,
                 "final_recommendation": r.get::<_, String>(5)?,
                 "asked_count": r.get::<_, i64>(6)?,
+                "interviewer_name": r.get::<_, String>(7)?,
             }))
         })?
         .filter_map(|r| r.ok())
         .collect();
 
     Ok(Json(json!({
+        "company_id": company_id,
         "stats": {
             "total_questions": total_questions,
             "draft_questions": draft_questions,
@@ -543,15 +693,19 @@ async fn export_questions_api(
     Ok((StatusCode::OK, headers, body))
 }
 
-async fn list_candidates(State(pool): State<DbPool>) -> AppResult<Json<Vec<CandidateDto>>> {
+async fn list_candidates(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Vec<CandidateDto>>> {
+    let (company_id, _) = tenant_context(&headers);
     let conn = pool.conn.lock().unwrap();
     let mut stmt = conn.prepare(
         "SELECT c.id, c.display_name, c.target_role, c.years_experience, c.reference_code, c.notes, c.created_at,
                 (SELECT COUNT(*) FROM interview_session s WHERE s.candidate_id = c.id)
-         FROM candidate c ORDER BY c.created_at DESC",
+         FROM candidate c WHERE c.company_id = ?1 ORDER BY c.created_at DESC",
     )?;
     let list = stmt
-        .query_map([], |r| {
+        .query_map(params![company_id], |r| {
             Ok(CandidateDto {
                 id: r.get(0)?,
                 display_name: r.get(1)?,
@@ -569,11 +723,13 @@ async fn list_candidates(State(pool): State<DbPool>) -> AppResult<Json<Vec<Candi
 
 async fn create_candidate(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Json(req): Json<CreateCandidateReq>,
 ) -> AppResult<Json<CandidateDto>> {
     if req.display_name.trim().is_empty() {
         return Err(AppError::Validation("Candidate name/alias is required".into()));
     }
+    let (company_id, _) = tenant_context(&headers);
     let conn = pool.conn.lock().unwrap();
     let id = new_id();
     let now = now_iso();
@@ -583,10 +739,11 @@ async fn create_candidate(
         req.target_role.trim().to_lowercase()
     };
     conn.execute(
-        "INSERT INTO candidate (id, display_name, target_role, years_experience, reference_code, notes, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO candidate (id, company_id, display_name, target_role, years_experience, reference_code, notes, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             id,
+            company_id,
             req.display_name.trim(),
             role,
             req.years_experience,
@@ -607,16 +764,69 @@ async fn create_candidate(
     }))
 }
 
+async fn update_candidate(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateCandidateReq>,
+) -> AppResult<Json<CandidateDto>> {
+    if req.display_name.trim().is_empty() {
+        return Err(AppError::Validation("Candidate name/alias is required".into()));
+    }
+    let (company_id, _) = tenant_context(&headers);
+    let conn = pool.conn.lock().unwrap();
+    let role = if req.target_role.trim().is_empty() {
+        "senior".to_string()
+    } else {
+        req.target_role.trim().to_lowercase()
+    };
+    let changed = conn.execute(
+        "UPDATE candidate
+         SET display_name = ?1, target_role = ?2, years_experience = ?3, reference_code = ?4, notes = ?5
+         WHERE id = ?6 AND company_id = ?7",
+        params![
+            req.display_name.trim(),
+            role,
+            req.years_experience,
+            req.reference_code.trim(),
+            req.notes.trim(),
+            id,
+            company_id
+        ],
+    )?;
+    if changed == 0 {
+        return Err(AppError::NotFound(format!("Candidate '{id}' not found")));
+    }
+    let (created_at, sess_count): (String, i64) = conn.query_row(
+        "SELECT created_at, (SELECT COUNT(*) FROM interview_session s WHERE s.candidate_id = candidate.id)
+         FROM candidate WHERE id = ?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(Json(CandidateDto {
+        id,
+        display_name: req.display_name.trim().to_string(),
+        target_role: role,
+        years_experience: req.years_experience,
+        reference_code: req.reference_code.trim().to_string(),
+        notes: req.notes.trim().to_string(),
+        created_at,
+        session_count: sess_count as usize,
+    }))
+}
+
 async fn get_candidate_history(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
+    let (company_id, _) = tenant_context(&headers);
     let conn = pool.conn.lock().unwrap();
     let cand = conn
         .query_row(
             "SELECT id, display_name, target_role, years_experience, reference_code, notes, created_at
-             FROM candidate WHERE id = ?1",
-            params![id],
+             FROM candidate WHERE id = ?1 AND company_id = ?2",
+            params![id, company_id],
             |r| {
                 Ok(CandidateDto {
                     id: r.get(0)?,
@@ -633,11 +843,17 @@ async fn get_candidate_history(
         .map_err(|_| AppError::NotFound(format!("Candidate '{id}' not found")))?;
 
     let mut stmt = conn.prepare(
-        "SELECT id, target_role, status, feeling_score, final_recommendation, final_rationale, started_at, completed_at
-         FROM interview_session WHERE candidate_id = ?1 ORDER BY started_at DESC",
+        "SELECT s.id, s.target_role, s.status, s.feeling_score, s.final_recommendation, s.final_rationale,
+                s.started_at, s.completed_at, COALESCE(i.display_name, 'Interviewer'),
+                (SELECT COUNT(*) FROM session_question sq WHERE sq.session_id = s.id),
+                (SELECT COUNT(*) FROM session_question sq JOIN answer_evaluation ae ON ae.session_question_id = sq.id WHERE sq.session_id = s.id)
+         FROM interview_session s
+         LEFT JOIN interviewer i ON i.id = s.interviewer_id
+         WHERE s.candidate_id = ?1 AND s.company_id = ?2
+         ORDER BY s.started_at DESC",
     )?;
     let sessions: Vec<Value> = stmt
-        .query_map(params![id], |r| {
+        .query_map(params![id, company_id], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?,
                 "target_role": r.get::<_, String>(1)?,
@@ -647,42 +863,145 @@ async fn get_candidate_history(
                 "final_rationale": r.get::<_, String>(5)?,
                 "started_at": r.get::<_, String>(6)?,
                 "completed_at": r.get::<_, Option<String>>(7)?,
+                "interviewer_name": r.get::<_, String>(8)?,
+                "asked_count": r.get::<_, i64>(9)?,
+                "evaluated_count": r.get::<_, i64>(10)?,
             }))
         })?
         .filter_map(|r| r.ok())
         .collect();
 
+    // Per-candidate scored questions across all sessions + per-category score aggregation
+    let mut q_stmt = conn.prepare(
+        "SELECT s.id, COALESCE(sq.question_id, 'ADHOC-' || sq.display_order),
+                t.slug, t.name_en, t.name_ar, sq.snapshot_json,
+                ae.outcome, ae.score, ae.memorization_flag, ae.notes, ae.evaluated_at,
+                COALESCE(i.display_name, 'Interviewer')
+         FROM interview_session s
+         JOIN session_question sq ON sq.session_id = s.id
+         JOIN topic t ON t.id = sq.topic_id
+         JOIN answer_evaluation ae ON ae.session_question_id = sq.id
+         LEFT JOIN interviewer i ON i.id = s.interviewer_id
+         WHERE s.candidate_id = ?1 AND s.company_id = ?2
+         ORDER BY ae.evaluated_at DESC",
+    )?;
+
+    let mut scored_questions = Vec::new();
+    let mut cat_buckets: BTreeMap<String, (String, String, Vec<i32>, i32)> = BTreeMap::new();
+
+    for row in q_stmt
+        .query_map(params![id, company_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, i32>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, String>(11)?,
+            ))
+        })?
+        .flatten()
+    {
+        let snap: Value = serde_json::from_str(&row.5).unwrap_or(json!({}));
+        let lvl = snap["level"].as_i64().unwrap_or(2) as i32;
+        let q_en = snap["en"]["question"].as_str().unwrap_or("").to_string();
+        let q_ar = snap["ar"]["question"].as_str().unwrap_or("").to_string();
+
+        if !row.6.eq_ignore_ascii_case("NO_ANSWER") {
+            let entry = cat_buckets
+                .entry(row.2.clone())
+                .or_insert_with(|| (row.3.clone(), row.4.clone(), Vec::new(), 0));
+            entry.2.push(row.7);
+            if row.7 >= 4 {
+                entry.3 = entry.3.max(lvl);
+            }
+        }
+
+        scored_questions.push(json!({
+            "session_id": row.0,
+            "question_id": row.1,
+            "topic_slug": row.2,
+            "topic_name_en": row.3,
+            "topic_name_ar": row.4,
+            "level": lvl,
+            "question_en": q_en,
+            "question_ar": q_ar,
+            "outcome": row.6,
+            "score": row.7,
+            "memorization_flag": row.8,
+            "notes": row.9,
+            "evaluated_at": row.10,
+            "interviewer_name": row.11,
+        }));
+    }
+
+    let category_scores: Vec<Value> = cat_buckets
+        .into_iter()
+        .map(|(slug, (name_en, name_ar, scores, ceiling))| {
+            let sum: i32 = scores.iter().sum();
+            let mean = ((sum as f64 / scores.len() as f64) * 100.0).round() / 100.0;
+            json!({
+                "topic_slug": slug,
+                "topic_name_en": name_en,
+                "topic_name_ar": name_ar,
+                "count": scores.len(),
+                "mean_score": mean,
+                "ceiling_level": ceiling
+            })
+        })
+        .collect();
+
     Ok(Json(json!({
         "candidate": cand,
-        "sessions": sessions
+        "sessions": sessions,
+        "category_scores": category_scores,
+        "scored_questions": scored_questions
     })))
 }
 
 async fn delete_candidate(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
+    let (company_id, _) = tenant_context(&headers);
     let conn = pool.conn.lock().unwrap();
-    let deleted = conn.execute("DELETE FROM candidate WHERE id = ?1", params![id])?;
+    let deleted = conn.execute(
+        "DELETE FROM candidate WHERE id = ?1 AND company_id = ?2",
+        params![id, company_id],
+    )?;
     if deleted == 0 {
         return Err(AppError::NotFound(format!("Candidate '{id}' not found")));
     }
     Ok(Json(json!({"deleted": id})))
 }
 
-async fn list_sessions(State(pool): State<DbPool>) -> AppResult<Json<Vec<Value>>> {
+async fn list_sessions(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Vec<Value>>> {
+    let (company_id, _) = tenant_context(&headers);
     let conn = pool.conn.lock().unwrap();
     let mut stmt = conn.prepare(
         "SELECT s.id, s.candidate_id, c.display_name, s.target_role, s.status, s.feeling_score,
                 s.final_recommendation, s.started_at, s.completed_at, s.elapsed_sec,
                 (SELECT COUNT(*) FROM session_question sq WHERE sq.session_id = s.id),
-                (SELECT COUNT(*) FROM session_question sq JOIN answer_evaluation ae ON ae.session_question_id = sq.id WHERE sq.session_id = s.id)
+                (SELECT COUNT(*) FROM session_question sq JOIN answer_evaluation ae ON ae.session_question_id = sq.id WHERE sq.session_id = s.id),
+                COALESCE(i.display_name, 'Interviewer'), s.interviewer_id
          FROM interview_session s
          JOIN candidate c ON c.id = s.candidate_id
+         LEFT JOIN interviewer i ON i.id = s.interviewer_id
+         WHERE s.company_id = ?1
          ORDER BY s.started_at DESC",
     )?;
     let list = stmt
-        .query_map([], |r| {
+        .query_map(params![company_id], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?,
                 "candidate_id": r.get::<_, String>(1)?,
@@ -696,6 +1015,8 @@ async fn list_sessions(State(pool): State<DbPool>) -> AppResult<Json<Vec<Value>>
                 "elapsed_sec": r.get::<_, i32>(9)?,
                 "asked_count": r.get::<_, i64>(10)?,
                 "evaluated_count": r.get::<_, i64>(11)?,
+                "interviewer_name": r.get::<_, String>(12)?,
+                "interviewer_id": r.get::<_, String>(13)?,
             }))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -704,17 +1025,35 @@ async fn list_sessions(State(pool): State<DbPool>) -> AppResult<Json<Vec<Value>>
 
 async fn start_session(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Json(req): Json<StartSessionReq>,
 ) -> AppResult<Json<Value>> {
+    let (company_id, interviewer_id) = tenant_context(&headers);
     let mut conn = pool.conn.lock().unwrap();
     let cand_exists: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM candidate WHERE id = ?1",
-        params![req.candidate_id],
+        "SELECT COUNT(*) FROM candidate WHERE id = ?1 AND company_id = ?2",
+        params![req.candidate_id, company_id],
         |r| r.get(0),
     )?;
     if cand_exists == 0 {
-        return Err(AppError::NotFound("Candidate not found".into()));
+        return Err(AppError::NotFound("Candidate not found in this company".into()));
     }
+
+    // Ensure valid interviewer_id belongs to company or fallback to first company interviewer
+    let resolved_interviewer: String = conn
+        .query_row(
+            "SELECT id FROM interviewer WHERE id = ?1",
+            params![interviewer_id],
+            |r| r.get(0),
+        )
+        .or_else(|_| {
+            conn.query_row(
+                "SELECT id FROM interviewer WHERE company_id = ?1 LIMIT 1",
+                params![company_id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap_or_else(|_| "default-interviewer".to_string());
 
     let role = req.target_role.to_lowercase();
     let mut template_id: Option<String> = None;
@@ -753,11 +1092,13 @@ async fn start_session(
 
     tx.execute(
         "INSERT INTO interview_session
-         (id, candidate_id, interviewer_id, template_id, target_role, status, ui_lang, time_budget_min, elapsed_sec, started_at)
-         VALUES (?1, ?2, 'default-interviewer', ?3, ?4, 'active', ?5, ?6, 0, ?7)",
+         (id, company_id, candidate_id, interviewer_id, template_id, target_role, status, ui_lang, time_budget_min, elapsed_sec, started_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8, 0, ?9)",
         params![
             session_id,
+            company_id,
             req.candidate_id,
+            resolved_interviewer,
             template_id,
             role,
             req.ui_lang,
@@ -796,6 +1137,42 @@ async fn start_session(
     }
 
     tx.commit()?;
+
+    // Queue any interviewer-selected sample questions per category right away
+    if !req.sample_question_ids.is_empty() {
+        let all_qs = load_all_questions_from_db(&conn, false)?;
+        let mut ord = 1i32;
+        for qid in &req.sample_question_ids {
+            if let Some(q) = all_qs.iter().find(|x| &x.id == qid) {
+                if let Ok((topic_id, ver_id)) = conn.query_row(
+                    "SELECT topic_id, current_version_id FROM question WHERE id = ?1",
+                    params![qid],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                ) {
+                    let snap = serde_json::to_string(q)?;
+                    let init_steps = if q.scenario_steps.is_empty() { 0 } else { 1 };
+                    conn.execute(
+                        "INSERT INTO session_question
+                         (id, session_id, topic_id, question_id, question_version_id, display_order, origin, snapshot_json, revealed_steps, asked_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'sample', ?7, ?8, ?9)",
+                        params![
+                            new_id(),
+                            session_id,
+                            topic_id,
+                            qid,
+                            ver_id,
+                            ord,
+                            snap,
+                            init_steps,
+                            now_iso()
+                        ],
+                    )?;
+                    ord += 1;
+                }
+            }
+        }
+    }
+
     let detail = build_session_detail(&conn, &session_id)?;
     Ok(Json(detail))
 }
@@ -814,9 +1191,12 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
         .query_row(
             "SELECT s.id, s.candidate_id, c.display_name, s.target_role, s.status, s.ui_lang,
                     s.time_budget_min, s.elapsed_sec, s.feeling_score, s.final_recommendation,
-                    s.final_rationale, s.started_at, s.completed_at
+                    s.final_rationale, s.started_at, s.completed_at,
+                    COALESCE(i.display_name, 'Interviewer'), COALESCE(co.name, 'Acme Engineering'), s.interviewer_id
              FROM interview_session s
              JOIN candidate c ON c.id = s.candidate_id
+             LEFT JOIN interviewer i ON i.id = s.interviewer_id
+             LEFT JOIN company co ON co.id = s.company_id
              WHERE s.id = ?1",
             params![session_id],
             |r| {
@@ -834,6 +1214,9 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
                     "final_rationale": r.get::<_, String>(10)?,
                     "started_at": r.get::<_, String>(11)?,
                     "completed_at": r.get::<_, Option<String>>(12)?,
+                    "interviewer_name": r.get::<_, String>(13)?,
+                    "company_name": r.get::<_, String>(14)?,
+                    "interviewer_id": r.get::<_, String>(15)?,
                 }))
             },
         )
@@ -1801,7 +2184,7 @@ async fn export_session_report(
 }
 
 fn compute_full_report(conn: &Connection, session_id: &str) -> AppResult<FullReportPayload> {
-    let (cand_name, target_role, started_at, completed_at, elapsed_sec, feeling, rec, rat): (
+    let (cand_name, target_role, started_at, completed_at, elapsed_sec, feeling, rec, rat, interviewer_name, company_name): (
         String,
         String,
         String,
@@ -1810,12 +2193,17 @@ fn compute_full_report(conn: &Connection, session_id: &str) -> AppResult<FullRep
         Option<i32>,
         String,
         String,
+        String,
+        String,
     ) = conn
         .query_row(
             "SELECT c.display_name, s.target_role, s.started_at, s.completed_at, s.elapsed_sec,
-                    s.feeling_score, s.final_recommendation, s.final_rationale
+                    s.feeling_score, s.final_recommendation, s.final_rationale,
+                    COALESCE(i.display_name, 'Interviewer'), COALESCE(co.name, 'Acme Engineering')
              FROM interview_session s
              JOIN candidate c ON c.id = s.candidate_id
+             LEFT JOIN interviewer i ON i.id = s.interviewer_id
+             LEFT JOIN company co ON co.id = s.company_id
              WHERE s.id = ?1",
             params![session_id],
             |r| {
@@ -1828,6 +2216,8 @@ fn compute_full_report(conn: &Connection, session_id: &str) -> AppResult<FullRep
                     r.get(5)?,
                     r.get(6)?,
                     r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
                 ))
             },
         )
@@ -1988,6 +2378,8 @@ fn compute_full_report(conn: &Connection, session_id: &str) -> AppResult<FullRep
 
     Ok(FullReportPayload {
         session_id: session_id.to_string(),
+        company_name,
+        interviewer_name,
         candidate_name: cand_name,
         target_role,
         started_at,
