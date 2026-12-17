@@ -29,6 +29,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(questions = count, db = %pool.db_path.display(), "Database & Question Bank ready");
 
     let host = env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let is_remote = host != "127.0.0.1" && host != "localhost" && host != "::1";
+    if is_remote && env::var("INTERVIEWIQ_MASTER_KEY").unwrap_or_default().trim().is_empty() {
+        tracing::warn!("Running on non-loopback HOST without INTERVIEWIQ_MASTER_KEY set! Set INTERVIEWIQ_MASTER_KEY and INTERVIEWIQ_CORS_ORIGINS for production deployments.");
+    }
     let port: u16 = env::var("PORT")
         .ok()
         .and_then(|s| s.parse().ok())

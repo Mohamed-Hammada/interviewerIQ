@@ -5,9 +5,43 @@ use chrono::{Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration as StdDuration, Instant};
 
 const HASH_ITERATIONS: usize = 50_000;
 const SESSION_TTL_HOURS: i64 = 72;
+const LOGIN_MAX_FAILURES: usize = 8;
+const LOGIN_WINDOW_SECS: u64 = 300;
+
+fn login_tracker() -> &'static Mutex<HashMap<String, Vec<Instant>>> {
+    static TRACKER: OnceLock<Mutex<HashMap<String, Vec<Instant>>>> = OnceLock::new();
+    TRACKER.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn check_login_rate_limit(key: &str) -> AppResult<()> {
+    let mut map = login_tracker().lock().unwrap();
+    let now = Instant::now();
+    let window = StdDuration::from_secs(LOGIN_WINDOW_SECS);
+    let entries = map.entry(key.to_lowercase()).or_default();
+    entries.retain(|t| now.duration_since(*t) < window);
+    if entries.len() >= LOGIN_MAX_FAILURES {
+        return Err(AppError::TooManyRequests(
+            "Too many failed sign-in attempts. Please wait 5 minutes before retrying.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn record_login_failure(key: &str) {
+    let mut map = login_tracker().lock().unwrap();
+    map.entry(key.to_lowercase()).or_default().push(Instant::now());
+}
+
+pub fn clear_login_failures(key: &str) {
+    let mut map = login_tracker().lock().unwrap();
+    map.remove(&key.to_lowercase());
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompanyAccessDto {
@@ -336,7 +370,22 @@ pub fn record_audit(
 }
 
 /// Ensures default demo IAM accounts exist for Acme Engineering on first boot.
+/// Automatically skipped when DISABLE_DEMO_SEED=true or when binding to a non-loopback HOST without ALLOW_DEMO_IN_REMOTE=true.
 pub fn seed_default_iam(conn: &Connection) -> AppResult<()> {
+    let disable_demo = std::env::var("DISABLE_DEMO_SEED")
+        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        .unwrap_or(false);
+    let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let is_remote = host != "127.0.0.1" && host != "localhost" && host != "::1";
+    let allow_remote_demo = std::env::var("ALLOW_DEMO_IN_REMOTE")
+        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        .unwrap_or(false);
+
+    if disable_demo || (is_remote && !allow_remote_demo) {
+        tracing::info!("Demo IAM seeding disabled (production/remote mode)");
+        return Ok(());
+    }
+
     let now = now_iso();
 
     // 1. Upgrade default-interviewer to admin@acme.dev if password_hash is empty

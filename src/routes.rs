@@ -110,6 +110,7 @@ async fn auth_login(
     if email.is_empty() || req.password.is_empty() {
         return Err(AppError::Validation("Email and password are required".into()));
     }
+    crate::iam::check_login_rate_limit(&email)?;
     let conn = pool.conn.lock().unwrap();
     let row: Option<(String, String, String, String, String, String, String, String, i64)> = conn
         .query_row(
@@ -134,15 +135,19 @@ async fn auth_login(
         )
         .ok();
 
-    let (user_id, company_id, company_name, company_plan, name, stored_email, role, pw_hash, is_active) =
-        row.ok_or_else(|| AppError::Unauthorized("Invalid email or password".into()))?;
+    let Some((user_id, company_id, company_name, company_plan, name, stored_email, role, pw_hash, is_active)) = row else {
+        crate::iam::record_login_failure(&email);
+        return Err(AppError::Unauthorized("Invalid email or password".into()));
+    };
 
     if is_active == 0 {
         return Err(AppError::Forbidden("This account has been disabled by your administrator".into()));
     }
     if !crate::iam::verify_password(&req.password, &pw_hash) {
+        crate::iam::record_login_failure(&email);
         return Err(AppError::Unauthorized("Invalid email or password".into()));
     }
+    crate::iam::clear_login_failures(&email);
 
     let (token, expires_at) = crate::iam::issue_session_token(&conn, &user_id, &company_id)?;
     crate::iam::record_audit(
