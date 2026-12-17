@@ -1643,3 +1643,233 @@ async fn test_audit_security_expiry_revocation_and_sysdesign() {
     assert_eq!(sd["scenario_title"], "Multi-Region Payments Ledger");
     assert_eq!(sd["leadership_score"], 5.0);
 }
+
+
+#[tokio::test]
+async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery() {
+    let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
+    bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
+    let app = build_app(pool, Path::new("static"));
+
+    // 1. Login rate limiter -> 429 after 8 failed attempts
+    for _ in 0..8 {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"email": "ratelimit-test@acme.dev", "password": "wrong"}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+    let blocked = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"email": "ratelimit-test@acme.dev", "password": "wrong"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // 2. V7 Per-Tenant Settings Isolation
+    let acme_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let reg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/register")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "company_name": "Zenith Bank",
+                        "plan": "enterprise",
+                        "admin_name": "Admin Zenith",
+                        "email": "admin@zenithbank.io",
+                        "password": "Password123!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let reg_body: Value = serde_json::from_slice(&reg.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let zenith_bearer = format!("Bearer {}", reg_body["token"].as_str().unwrap());
+
+    let put_acme = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/settings")
+                .header("content-type", "application/json")
+                .header("authorization", &acme_bearer)
+                .body(Body::from(json!({"role_senior_min_tech": "4.9"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_acme.status(), StatusCode::OK);
+
+    let get_zenith = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .header("authorization", &zenith_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let z_set: Value = serde_json::from_slice(&get_zenith.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(z_set["settings"]["role_senior_min_tech"], "3.8");
+
+    // 3. Real AI-Powered JD Blueprint (disabled -> live mock AI -> 500 failure fallback)
+    let bp_disabled = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/blueprints/analyze")
+                .header("content-type", "application/json")
+                .header("authorization", &acme_bearer)
+                .body(Body::from(json!({"title": "Disabled Test", "raw_jd_text": "Senior Java 21 Kafka", "save": false}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bp_d: Value = serde_json::from_slice(&bp_disabled.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(bp_d["ai_powered"], false);
+    assert_eq!(bp_d["analysis_mode"], "deterministic_fallback");
+
+    // Spin up mock AI server returning structured JD blueprint JSON
+    let mock_ok = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(|| async {
+            let content = json!({
+                "estimated_seniority": "senior",
+                "technologies": ["Java 21", "Kafka", "PostgreSQL"],
+                "domain_requirements": ["Payments Ledger"],
+                "key_responsibilities": ["Own settlement pipeline", "Prevent double-spend"],
+                "preferred_competencies": ["Kubernetes"],
+                "required_competencies": [
+                    {"name": "Java Concurrency", "topic_slug": "java-core", "depth_level_1_to_5": 4, "weight": 2.0, "why_included": "Core settlement engine concurrency", "practical_expectation": "Diagnose lock contention"}
+                ]
+            })
+            .to_string();
+            axum::Json(json!({"choices": [{"message": {"content": content}}]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_ok).await;
+    });
+
+    let _ = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/ai/config")
+                .header("content-type", "application/json")
+                .header("authorization", &acme_bearer)
+                .body(Body::from(
+                    json!({"provider": "openai", "base_url": format!("http://{addr}"), "model": "mock-jd", "api_key": "sk-key-1234", "timeout_sec": 10}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let bp_ai_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/blueprints/analyze")
+                .header("content-type", "application/json")
+                .header("authorization", &acme_bearer)
+                .body(Body::from(json!({"title": "AI FinTech JD", "raw_jd_text": "Senior Java 21 Kafka Payments Ledger Kubernetes", "save": true}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bp_ai_resp.status(), StatusCode::OK);
+    let bp_ai: Value = serde_json::from_slice(&bp_ai_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(bp_ai["ai_powered"], true);
+    assert_eq!(bp_ai["analysis_mode"], "ai_plus_deterministic_validation");
+    assert_eq!(bp_ai["ai_insights"]["required_competencies"][0]["why_included"], "Core settlement engine concurrency");
+
+    // 4. Failing AI provider (HTTP 500) -> Blueprint falls back honestly AND /api/ai/evaluate-draft returns 400 (never fabricates score)
+    let mock_fail = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "upstream error") }),
+    );
+    let fail_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fail_addr = fail_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(fail_listener, mock_fail).await;
+    });
+    let _ = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/ai/config")
+                .header("content-type", "application/json")
+                .header("authorization", &acme_bearer)
+                .body(Body::from(
+                    json!({"provider": "openai", "base_url": format!("http://{fail_addr}"), "model": "broken", "api_key": "sk-key-1234", "timeout_sec": 5}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let bp_fb_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/blueprints/analyze")
+                .header("content-type", "application/json")
+                .header("authorization", &acme_bearer)
+                .body(Body::from(json!({"title": "Fallback Test", "raw_jd_text": "Senior Java Spring Boot", "save": false}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bp_fb_resp.status(), StatusCode::OK);
+    let bp_fb: Value = serde_json::from_slice(&bp_fb_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(bp_fb["ai_powered"], false);
+    assert_eq!(bp_fb["analysis_mode"], "deterministic_fallback");
+    assert!(bp_fb["ai_notice"].as_str().unwrap().contains("unavailable"));
+
+    let eval_fail = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai/evaluate-draft")
+                .header("content-type", "application/json")
+                .header("authorization", &acme_bearer)
+                .body(Body::from(json!({"question_en": "Outbox", "candidate_answer": "Used outbox"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(eval_fail.status(), StatusCode::BAD_REQUEST);
+}
