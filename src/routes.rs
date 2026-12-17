@@ -1468,7 +1468,21 @@ async fn upsert_question(
     let mut conn = pool.conn.lock().unwrap();
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
     crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
+    let existing_co: Option<String> = conn
+        .query_row("SELECT company_id FROM question WHERE id = ?1", params![q.id], |r| r.get(0))
+        .ok();
+    if let Some(ref eco) = existing_co {
+        if eco != "global" && eco != &auth.company_id {
+            return Err(AppError::Forbidden("Cannot modify a question owned by another company".into()));
+        }
+    }
     let report = import_questions_into_db(&mut conn, &[q.clone()], true)?;
+    if existing_co.is_none() {
+        let _ = conn.execute(
+            "UPDATE question SET company_id = ?1 WHERE id = ?2",
+            params![auth.company_id, q.id],
+        );
+    }
     crate::iam::record_audit(
         &conn,
         &auth.company_id,
@@ -1493,6 +1507,14 @@ async fn update_question(
     let mut conn = pool.conn.lock().unwrap();
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
     crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
+    let existing_co: Option<String> = conn
+        .query_row("SELECT company_id FROM question WHERE id = ?1", params![id], |r| r.get(0))
+        .ok();
+    if let Some(ref eco) = existing_co {
+        if eco != "global" && eco != &auth.company_id {
+            return Err(AppError::Forbidden("Cannot modify a question owned by another company".into()));
+        }
+    }
     let report = import_questions_into_db(&mut conn, &[q], true)?;
     crate::iam::record_audit(
         &conn,
@@ -1516,6 +1538,14 @@ async fn retire_question(
     let conn = pool.conn.lock().unwrap();
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
     crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_DELETE)?;
+    let existing_co: Option<String> = conn
+        .query_row("SELECT company_id FROM question WHERE id = ?1", params![id], |r| r.get(0))
+        .ok();
+    if let Some(ref eco) = existing_co {
+        if eco != "global" && eco != &auth.company_id {
+            return Err(AppError::Forbidden("Cannot retire a question owned by another company".into()));
+        }
+    }
     let changed = conn.execute(
         "UPDATE question SET status = 'retired', updated_at = ?1 WHERE id = ?2",
         params![now_iso(), id],
@@ -3309,7 +3339,14 @@ fn compute_full_report(conn: &Connection, session_id: &str) -> AppResult<FullRep
         )
         .map_err(|_| AppError::NotFound(format!("Session '{session_id}' not found")))?;
 
-    let settings_map = load_settings_map(conn)?;
+    let session_co: String = conn
+        .query_row(
+            "SELECT company_id FROM interview_session WHERE id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|_| "default-company".to_string());
+    let settings_map = load_settings_map(conn, &session_co)?;
     let thresholds = ScoringThresholds::from_map(&settings_map);
 
     let mut topic_weights: BTreeMap<String, (String, String, f64)> = BTreeMap::new();
@@ -3505,8 +3542,8 @@ fn compute_full_report(conn: &Connection, session_id: &str) -> AppResult<FullRep
 
 async fn get_settings(State(pool): State<DbPool>, headers: HeaderMap) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
-    let _auth = crate::iam::authenticate(&conn, &headers, None)?;
-    let settings = load_settings_map(&conn)?;
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let settings = load_settings_map(&conn, &auth.company_id)?;
     Ok(Json(json!({
         "settings": settings,
         "formulas": {
@@ -3530,10 +3567,10 @@ async fn update_settings(
     let now = now_iso();
     for (k, v) in &map {
         conn.execute(
-            "INSERT INTO app_setting (setting_key, setting_value, updated_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at",
-            params![k, v, now],
+            "INSERT INTO company_setting (company_id, setting_key, setting_value, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(company_id, setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at",
+            params![auth.company_id, k, v, now],
         )?;
     }
     crate::iam::record_audit(
@@ -3544,17 +3581,28 @@ async fn update_settings(
         &auth.role,
         "SETTINGS_UPDATED",
         "settings",
-        None,
-        &format!("Updated {} threshold settings", map.len()),
+        Some(&auth.company_id),
+        &format!("Updated {} tenant threshold settings", map.len()),
     );
     Ok(Json(json!({"updated": map.len()})))
 }
 
-fn load_settings_map(conn: &Connection) -> AppResult<BTreeMap<String, String>> {
-    let mut stmt = conn.prepare("SELECT setting_key, setting_value FROM app_setting")?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+fn load_settings_map(conn: &Connection, company_id: &str) -> AppResult<BTreeMap<String, String>> {
     let mut map = BTreeMap::new();
-    for r in rows.flatten() {
+    let mut stmt = conn.prepare("SELECT setting_key, setting_value FROM app_setting")?;
+    for r in stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .flatten()
+    {
+        map.insert(r.0, r.1);
+    }
+    let mut cstmt = conn.prepare(
+        "SELECT setting_key, setting_value FROM company_setting WHERE company_id = ?1",
+    )?;
+    for r in cstmt
+        .query_map(params![company_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .flatten()
+    {
         map.insert(r.0, r.1);
     }
     Ok(map)

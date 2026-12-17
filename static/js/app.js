@@ -2470,13 +2470,13 @@ async function renderReportDetailPane(sessions, selectedId) {
               📤 ${ar ? "تصدير التقرير ▾" : "Export ▾"}
             </button>
             <div class="dropdown-panel hidden" id="reportExportMenu">
-              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=html&lang=en&token=${encodeURIComponent(state.token || "")}" target="_blank">🖨 Print / PDF (English)</a>
-              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=html&lang=ar&token=${encodeURIComponent(state.token || "")}" target="_blank">🖨 طباعة / PDF (عربي)</a>
+              <button class="dropdown-item" onclick="closeAllMenus(); downloadAuthenticatedExport('/api/sessions/${esc(targetId)}/export?format=html&lang=en', 'interview-report-en.html', true)">🖨 Print / PDF (English)</button>
+              <button class="dropdown-item" onclick="closeAllMenus(); downloadAuthenticatedExport('/api/sessions/${esc(targetId)}/export?format=html&lang=ar', 'interview-report-ar.html', true)">🖨 طباعة / PDF (عربي)</button>
               <div class="dropdown-sep"></div>
-              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=md&lang=en&token=${encodeURIComponent(state.token || "")}" download>⬇ Markdown (.md · EN)</a>
-              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=md&lang=ar&token=${encodeURIComponent(state.token || "")}" download>⬇ Markdown (.md · عربي)</a>
-              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=json&lang=en&token=${encodeURIComponent(state.token || "")}" download>⬇ JSON (.json)</a>
-              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=csv&lang=en&token=${encodeURIComponent(state.token || "")}" download>⬇ CSV (.csv)</a>
+              <button class="dropdown-item" onclick="closeAllMenus(); downloadAuthenticatedExport('/api/sessions/${esc(targetId)}/export?format=md&lang=en', 'interview-report-en.md', false)">⬇ Markdown (.md · EN)</button>
+              <button class="dropdown-item" onclick="closeAllMenus(); downloadAuthenticatedExport('/api/sessions/${esc(targetId)}/export?format=md&lang=ar', 'interview-report-ar.md', false)">⬇ Markdown (.md · عربي)</button>
+              <button class="dropdown-item" onclick="closeAllMenus(); downloadAuthenticatedExport('/api/sessions/${esc(targetId)}/export?format=json&lang=en', 'interview-report.json', false)">⬇ JSON (.json)</button>
+              <button class="dropdown-item" onclick="closeAllMenus(); downloadAuthenticatedExport('/api/sessions/${esc(targetId)}/export?format=csv&lang=en', 'interview-report.csv', false)">⬇ CSV (.csv)</button>
             </div>
           </div>
         </div>
@@ -2612,9 +2612,9 @@ async function renderQuestionLibrary(initialFilter = {}) {
             <button class="dropdown-item" onclick="closeAllMenus(); runLiveBankValidation()">✓ ${esc(t("btn_validate"))}</button>
             <div class="dropdown-sep"></div>
             <button class="dropdown-item" onclick="closeAllMenus(); openImportBankModal()">📥 ${esc(t("btn_import"))}</button>
-            <a class="dropdown-item" href="/api/questions/export?format=yaml&token=${encodeURIComponent(state.token || "")}" download>📤 Export YAML</a>
-            <a class="dropdown-item" href="/api/questions/export?format=json&token=${encodeURIComponent(state.token || "")}" download>📤 Export JSON</a>
-            <a class="dropdown-item" href="/api/questions/export?format=csv&token=${encodeURIComponent(state.token || "")}" download>📤 Export CSV</a>
+            <button class="dropdown-item" onclick="closeAllMenus(); downloadAuthenticatedExport('/api/questions/export?format=yaml', 'question-bank.yaml', false)">📤 Export YAML</button>
+            <button class="dropdown-item" onclick="closeAllMenus(); downloadAuthenticatedExport('/api/questions/export?format=json', 'question-bank.json', false)">📤 Export JSON</button>
+            <button class="dropdown-item" onclick="closeAllMenus(); downloadAuthenticatedExport('/api/questions/export?format=csv', 'question-bank.csv', false)">📤 Export CSV</button>
           </div>
         </div>
       </div>
@@ -4884,4 +4884,35 @@ window.toggleNoteSpeechDictation = function () {
   if (btn) btn.textContent = "⏹";
   rec.start();
   toast(`Listening (${rec.lang})...`);
+};
+
+
+window.downloadAuthenticatedExport = async function (url, filename, openInTab) {
+  try {
+    const headers = {};
+    if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
+    if (state.activeCompanyId && state.activeCompanyId !== "all") {
+      headers["X-Company-Id"] = state.activeCompanyId;
+    }
+    const res = await fetch(url, { headers });
+    if (!res.ok) {
+      throw new Error(`Export failed (HTTP ${res.status})`);
+    }
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    if (openInTab) {
+      window.open(objUrl, "_blank", "noopener");
+      setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
+    } else {
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+    }
+  } catch (err) {
+    toast(err.message);
+  }
 };
