@@ -1843,3 +1843,64 @@ body.zen-interview .content-area {
   border: 1px solid rgba(244, 63, 94, 0.35);
   color: #fb7185;
 }
+
+
+/* ================= Safe Client-Side Code Review & Diff Workspace ================= */
+.code-review-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  margin-block: 10px;
+}
+
+.code-review-grid > div {
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .code-review-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.code-review-pre {
+  background: #0b1120;
+  color: #e2e8f0;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.2px;
+  line-height: 1.55;
+  overflow: auto;
+  max-height: 320px;
+  margin: 0;
+  direction: ltr;
+  text-align: left;
+}
+
+.cr-ln {
+  display: inline-block;
+  width: 26px;
+  color: #64748b;
+  user-select: none;
+}
+
+.cr-kw { color: #38bdf8; font-weight: 700; }
+.cr-ann { color: #f59e0b; font-weight: 700; }
+.cr-str { color: #34d399; }
+.cr-cm { color: #64748b; font-style: italic; }
+
+.cr-diff-add {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  display: block;
+  padding-inline: 6px;
+}
+
+.cr-diff-del {
+  background: rgba(244, 63, 94, 0.18);
+  color: #fda4af;
+  display: block;
+  padding-inline: 6px;
+}

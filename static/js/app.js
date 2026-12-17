@@ -1580,7 +1580,9 @@ function paintFocusCockpit() {
       <div class="zen-note-row">
         <strong style="font-size:13px;color:var(--text-secondary);white-space:nowrap;">${ar ? "ملاحظة:" : "Note:"}</strong>
         <input class="zen-note-input" id="evalNotesBox" value="${esc(ed.notes)}" placeholder="${ar ? "اكتب دليلاً سريعاً (يُحفظ تلقائياً)..." : "Type quick evidence note (autosaves)..."}" />
+        <button type="button" class="btn btn-sm btn-ghost" id="btnSpeechDictate" style="white-space:nowrap;font-size:12px;padding:4px 7px;" onclick="toggleNoteSpeechDictation()" title="Voice Dictation (AR / EN)">🎙</button>
         <button type="button" class="btn btn-sm btn-ghost" style="white-space:nowrap;font-size:11.5px;" onclick="toggleStructuredEvidenceBox()">🔬 ${ar ? "+ أدلة" : "+ Evidence"}</button>
+        <button type="button" class="btn btn-sm btn-ghost" style="white-space:nowrap;font-size:11.5px;" onclick="openCodeReviewWorkspaceModal()">💻 ${ar ? "مراجعة كود" : "Code Review"}</button>
         <button type="button" class="btn btn-sm btn-ghost" style="white-space:nowrap;font-size:11.5px;color:var(--accent);" onclick="openCockpitAiAssistModal()">🤖 ${ar ? "مساعد AI" : "AI Assist"}</button>
         <span style="font-size:11.5px;color:var(--text-muted);white-space:nowrap;" id="autosaveStatus">${curSq.evaluation ? (ar ? "محفوظ ✓" : "Saved ✓") : ""}</span>
       </div>
@@ -4270,7 +4272,7 @@ async function renderAiSettingsView(box, tabBar, ar) {
           <input class="input" id="aiBaseUrlInp" value="${esc(cfg.base_url)}" ${canEdit ? "" : "disabled"} placeholder="http://127.0.0.1:11434" />
         </div>
         <div class="form-group">
-          <label class="form-label">API Key ${cfg.api_key_set ? `(Saved: ${esc(cfg.api_key_masked)})` : "(Not required for local Ollama)"}</label>
+          <label class="form-label">API Key ${cfg.api_key_set ? `(🔐 AES-256-GCM Encrypted: ${esc(cfg.api_key_masked)})` : "(🔐 Stored AES-256-GCM Encrypted · Optional for Ollama)"}</label>
           <input class="input" id="aiApiKeyInp" type="password" ${canEdit ? "" : "disabled"} placeholder="${cfg.api_key_set ? "Leave blank to keep saved key" : "Optional API key..."}" />
         </div>
       </div>
@@ -4622,3 +4624,264 @@ async function renderCandidateComparisonWorkspace() {
     </div>
   `;
 }
+
+
+/* ==========================================================================
+   P1: SAFE CLIENT-SIDE CODE REVIEW & DEBUGGING WORKSPACE + SPEECH DICTATION
+   (Zero untrusted server-side execution — syntax highlighting, diff, evidence capture)
+   ========================================================================== */
+const CODE_REVIEW_CHALLENGES = [
+  {
+    id: "spring-tx-self-call",
+    title: "Spring @Transactional Self-Invocation Bypass (Java)",
+    lang: "java",
+    buggy: `@Service
+public class PaymentService {
+    private final LedgerRepo ledgerRepo;
+
+    public void processBatch(List<Transfer> batch) {
+        for (Transfer t : batch) {
+            applyTransfer(t); // BUG: self-invocation bypasses Spring AOP proxy!
+        }
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void applyTransfer(Transfer t) {
+        ledgerRepo.debit(t.fromAccount(), t.amount());
+        ledgerRepo.credit(t.toAccount(), t.amount());
+    }
+}`,
+    reference:
+      "Spring AOP creates a proxy around PaymentService. Calling this.applyTransfer(t) inside processBatch() bypasses the proxy so @Transactional(REQUIRES_NEW) is silently ignored. Fix: extract applyTransfer() into a separate @Service bean (e.g. TransferExecutor) or inject TransactionTemplate.",
+  },
+  {
+    id: "sql-double-spend",
+    title: "Double-Spend Race Condition under READ COMMITTED (SQL)",
+    lang: "sql",
+    buggy: `-- Two concurrent withdrawal requests for account_id = 42 (balance = 100)
+BEGIN;
+SELECT balance FROM wallet WHERE account_id = 42;
+-- Application checks: if (balance >= 80) -> proceeds!
+UPDATE wallet SET balance = balance - 80 WHERE account_id = 42;
+COMMIT;`,
+    reference:
+      "Under READ COMMITTED, both transactions read balance = 100 concurrently and both deduct 80, resulting in -60 (lost update / double-spend). Fix: use atomic conditional update (UPDATE wallet SET balance = balance - 80 WHERE account_id = 42 AND balance >= 80 RETURNING balance) OR SELECT ... FOR UPDATE row lock OR optimistic @Version with retry.",
+  },
+  {
+    id: "kafka-dual-write",
+    title: "Kafka Dual-Write Partial Failure (Java / Microservices)",
+    lang: "java",
+    buggy: `@Transactional
+public Order placeOrder(OrderRequest req) {
+    Order saved = orderRepo.save(Order.from(req));
+    // BUG: DB commits but Kafka publish may fail (or vice versa)
+    kafkaTemplate.send("orders.created", saved.getId(), saved);
+    return saved;
+}`,
+    reference:
+      "Database commit and Kafka publish are two separate distributed resources (dual-write problem). If Kafka is unreachable or the pod crashes after DB commit, downstream services miss the event permanently. Fix: Transactional Outbox Pattern (write event to outbox table in the SAME DB transaction + CDC/Debezium or polling relay + idempotent consumer).",
+  },
+  {
+    id: "cf-commonpool",
+    title: "CompletableFuture CommonPool Starvation (Java Concurrency)",
+    lang: "java",
+    buggy: `public List<Quote> fetchQuotes(List<String> banks) {
+    List<CompletableFuture<Quote>> futures = banks.stream()
+        .map(b -> CompletableFuture.supplyAsync(() -> httpClient.blockingGet(b)))
+        .toList();
+    return futures.stream().map(CompletableFuture::join).toList();
+}`,
+    reference:
+      "supplyAsync() without an explicit Executor uses ForkJoinPool.commonPool() sized to (CPU cores - 1). Blocking HTTP I/O starves the shared pool across the entire JVM. Fix: pass a dedicated bounded ExecutorService (or Java 21 Virtual Threads: Executors.newVirtualThreadPerTaskExecutor()) with timeouts (orTimeout).",
+  },
+];
+
+function highlightCodeSafe(code) {
+  const tokenRe = /(\/\/.*$|--.*$|"(?:\\.|[^"\\])*"|@[A-Za-z_][A-Za-z0-9_]*|\b(?:public|private|class|void|return|for|if|new|final|SELECT|FROM|WHERE|UPDATE|SET|BEGIN|COMMIT|AND|RETURNING)\b)/gm;
+  return code
+    .split("\n")
+    .map((line, idx) => {
+      let out = "";
+      let last = 0;
+      for (const m of line.matchAll(tokenRe)) {
+        const tok = m[0];
+        const pos = m.index;
+        out += esc(line.slice(last, pos));
+        if (tok.startsWith("//") || tok.startsWith("--")) {
+          out += `<span class="cr-cm">${esc(tok)}</span>`;
+        } else if (tok.startsWith('"')) {
+          out += `<span class="cr-str">${esc(tok)}</span>`;
+        } else if (tok.startsWith("@")) {
+          out += `<span class="cr-ann">${esc(tok)}</span>`;
+        } else {
+          out += `<span class="cr-kw">${esc(tok)}</span>`;
+        }
+        last = pos + tok.length;
+      }
+      out += esc(line.slice(last));
+      return `<div><span class="cr-ln">${idx + 1}</span>${out}</div>`;
+    })
+    .join("");
+}
+
+function buildLineDiffHtml(origText, editedText) {
+  const a = origText.split("\n");
+  const b = editedText.split("\n");
+  const max = Math.max(a.length, b.length);
+  const out = [];
+  for (let i = 0; i < max; i++) {
+    const la = a[i];
+    const lb = b[i];
+    if (la === lb) {
+      out.push(`<div><span class="cr-ln">${i + 1}</span> ${esc(la ?? "")}</div>`);
+    } else {
+      if (la !== undefined) out.push(`<span class="cr-diff-del">- ${esc(la)}</span>`);
+      if (lb !== undefined) out.push(`<span class="cr-diff-add">+ ${esc(lb)}</span>`);
+    }
+  }
+  return out.join("");
+}
+
+window.openCodeReviewWorkspaceModal = function () {
+  const opts = CODE_REVIEW_CHALLENGES.map(
+    (c, i) => `<option value="${esc(c.id)}" ${i === 0 ? "selected" : ""}>${esc(c.title)}</option>`
+  ).join("");
+
+  openModal(
+    "💻 Safe Code Review & Debugging Workspace (Non-Executing)",
+    `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+      <select class="select" id="crChallengeSel" style="flex:1;min-width:260px;" onchange="loadCodeReviewChallenge(this.value)">
+        ${opts}
+      </select>
+      <span class="badge badge-emerald" style="font-size:11px;">🛡 Safe Static Review (No Server Exec)</span>
+    </div>
+
+    <div class="code-review-grid">
+      <div>
+        <div style="font-size:11.5px;font-weight:800;color:var(--text-muted);margin-bottom:4px;">PRODUCTION CODE UNDER REVIEW</div>
+        <pre class="code-review-pre" id="crHighlightedPre"></pre>
+      </div>
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <span style="font-size:11.5px;font-weight:800;color:var(--text-muted);">CANDIDATE FIX / LIVE EDIT</span>
+          <button type="button" class="btn btn-sm btn-ghost" style="padding:1px 7px;font-size:11px;" onclick="toggleCodeReviewDiff()">⚡ Toggle Diff</button>
+        </div>
+        <textarea class="textarea" id="crEditorBox" rows="13" style="font-family:ui-monospace,monospace;font-size:12px;direction:ltr;text-align:left;"></textarea>
+        <pre class="code-review-pre hidden" id="crDiffPre"></pre>
+      </div>
+    </div>
+
+    <details style="margin:8px 0 12px;padding:8px 10px;background:var(--bg-elevated);border-radius:8px;border:1px solid var(--border-subtle);">
+      <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--accent);">👁 Interviewer Reference Diagnosis (Spoiler)</summary>
+      <p id="crRefBox" style="margin:6px 0 0;font-size:12.5px;color:var(--text-secondary);"></p>
+    </details>
+
+    <div class="form-group">
+      <label class="form-label">Candidate Code Review Diagnosis / Findings</label>
+      <input class="input" id="crDiagnosisInp" placeholder="e.g. Identified AOP self-invocation bypass and proposed separate @Service bean..." />
+    </div>
+    <button class="btn btn-primary btn-sm" onclick="saveCodeReviewToEvidence()">✓ Save Findings to Cockpit Evidence</button>
+    `
+  );
+  loadCodeReviewChallenge(CODE_REVIEW_CHALLENGES[0].id);
+};
+
+window.loadCodeReviewChallenge = function (id) {
+  const ch = CODE_REVIEW_CHALLENGES.find((x) => x.id === id) || CODE_REVIEW_CHALLENGES[0];
+  window._activeCrChallenge = ch;
+  const pre = document.getElementById("crHighlightedPre");
+  const ed = document.getElementById("crEditorBox");
+  const diff = document.getElementById("crDiffPre");
+  const ref = document.getElementById("crRefBox");
+  if (pre) pre.innerHTML = highlightCodeSafe(ch.buggy);
+  if (ed) {
+    ed.value = ch.buggy;
+    ed.classList.remove("hidden");
+  }
+  if (diff) diff.classList.add("hidden");
+  if (ref) ref.textContent = ch.reference;
+};
+
+window.toggleCodeReviewDiff = function () {
+  const ch = window._activeCrChallenge;
+  const ed = document.getElementById("crEditorBox");
+  const diff = document.getElementById("crDiffPre");
+  if (!ch || !ed || !diff) return;
+  if (diff.classList.contains("hidden")) {
+    diff.innerHTML = buildLineDiffHtml(ch.buggy, ed.value);
+    ed.classList.add("hidden");
+    diff.classList.remove("hidden");
+  } else {
+    diff.classList.add("hidden");
+    ed.classList.remove("hidden");
+  }
+};
+
+window.saveCodeReviewToEvidence = function () {
+  const ch = window._activeCrChallenge;
+  const diag = document.getElementById("crDiagnosisInp")?.value?.trim() || "";
+  if (!diag) {
+    toast("Enter the candidate's code review findings first");
+    return;
+  }
+  if (state.evalDraft) {
+    const entry = `[Code Review: ${ch?.title || "Snippet"}] ${diag}`;
+    state.evalDraft.evidence_quote = state.evalDraft.evidence_quote
+      ? `${state.evalDraft.evidence_quote} | ${entry}`
+      : entry;
+    state.evalDraft.notes = state.evalDraft.notes ? `${state.evalDraft.notes} | ${entry}` : entry;
+    closeModal();
+    paintFocusCockpit();
+    toast("Code review findings saved to Evidence ✓");
+  }
+};
+
+/* ---------- OPTIONAL BROWSER SPEECH DICTATION (AR / EN) ---------- */
+let _speechRec = null;
+let _speechActive = false;
+
+window.toggleNoteSpeechDictation = function () {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    toast("Browser Speech Recognition is not supported in this browser.");
+    return;
+  }
+  const btn = document.getElementById("btnSpeechDictate");
+  if (_speechActive && _speechRec) {
+    _speechRec.stop();
+    _speechActive = false;
+    if (btn) btn.textContent = "🎙";
+    return;
+  }
+  const rec = new SR();
+  rec.lang = isArUi() ? "ar-EG" : "en-US";
+  rec.interimResults = false;
+  rec.continuous = false;
+  rec.onresult = (evt) => {
+    const transcript = evt.results?.[0]?.[0]?.transcript || "";
+    if (transcript && state.evalDraft) {
+      const notesEl = document.getElementById("evalNotesBox");
+      const next = ((notesEl ? notesEl.value : state.evalDraft.notes) + " " + transcript).trim();
+      state.evalDraft.notes = next;
+      if (notesEl) {
+        notesEl.value = next;
+        notesEl.dispatchEvent(new Event("input"));
+      }
+      toast(`Dictated (${rec.lang}) ✓`);
+    }
+  };
+  rec.onend = () => {
+    _speechActive = false;
+    if (btn) btn.textContent = "🎙";
+  };
+  rec.onerror = () => {
+    _speechActive = false;
+    if (btn) btn.textContent = "🎙";
+  };
+  _speechRec = rec;
+  _speechActive = true;
+  if (btn) btn.textContent = "⏹";
+  rec.start();
+  toast(`Listening (${rec.lang})...`);
+};

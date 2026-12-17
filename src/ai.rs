@@ -1,8 +1,113 @@
 use crate::error::{AppError, AppResult};
+use aes_gcm::{
+    aead::{Aead, KeyInit},
+    Aes256Gcm, Nonce,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
 use std::time::Duration;
+
+fn master_key_bytes() -> [u8; 32] {
+    let raw_secret = if let Ok(v) = std::env::var("INTERVIEWIQ_MASTER_KEY") {
+        if !v.trim().is_empty() {
+            v
+        } else {
+            load_or_create_local_master_key()
+        }
+    } else {
+        load_or_create_local_master_key()
+    };
+    let mut h = Sha256::new();
+    h.update(b"interviewiq-aes256gcm-v1:");
+    h.update(raw_secret.as_bytes());
+    let digest = h.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+fn load_or_create_local_master_key() -> String {
+    let data_dir = std::env::var("DATA_DIR").unwrap_or_else(|_| "data".to_string());
+    let path = PathBuf::from(&data_dir).join(".master.key");
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let trimmed = existing.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let generated = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let _ = std::fs::create_dir_all(&data_dir);
+    let _ = std::fs::write(&path, &generated);
+    generated
+}
+
+fn hex_encode_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn hex_decode_bytes(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+pub fn encrypt_secret(plaintext: &str) -> AppResult<String> {
+    if plaintext.trim().is_empty() {
+        return Ok(String::new());
+    }
+    let key = master_key_bytes();
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|e| AppError::Validation(format!("Cipher init failed: {e}")))?;
+    let nonce_uuid = uuid::Uuid::new_v4();
+    let nonce_bytes = &nonce_uuid.as_bytes()[..12];
+    let nonce = Nonce::from_slice(nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(nonce, plaintext.as_bytes())
+        .map_err(|e| AppError::Validation(format!("Encryption failed: {e}")))?;
+    Ok(format!(
+        "enc:v1:{}:{}",
+        hex_encode_bytes(nonce_bytes),
+        hex_encode_bytes(&ciphertext)
+    ))
+}
+
+pub fn decrypt_secret(stored: &str) -> AppResult<String> {
+    let trimmed = stored.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let Some(rest) = trimmed.strip_prefix("enc:v1:") else {
+        // Backward compatibility for any legacy plaintext value
+        return Ok(trimmed.to_string());
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    if parts.len() != 2 {
+        return Err(AppError::Validation("Corrupted encrypted secret format".into()));
+    }
+    let nonce_bytes = hex_decode_bytes(parts[0])
+        .filter(|b| b.len() == 12)
+        .ok_or_else(|| AppError::Validation("Invalid encryption nonce".into()))?;
+    let ct_bytes = hex_decode_bytes(parts[1])
+        .ok_or_else(|| AppError::Validation("Invalid ciphertext hex".into()))?;
+    let key = master_key_bytes();
+    let cipher = Aes256Gcm::new_from_slice(&key)
+        .map_err(|e| AppError::Validation(format!("Cipher init failed: {e}")))?;
+    let pt = cipher
+        .decrypt(Nonce::from_slice(&nonce_bytes), ct_bytes.as_ref())
+        .map_err(|_| AppError::Validation("Failed to decrypt API key with current master key".into()))?;
+    String::from_utf8(pt).map_err(|_| AppError::Validation("Decrypted secret is not valid UTF-8".into()))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiProviderConfig {
@@ -76,7 +181,8 @@ pub fn load_company_ai_config(conn: &Connection, company_id: &str) -> AppResult<
         )
         .optional()?;
 
-    if let Some((provider, base_url, model, api_key, temperature, timeout_sec)) = row {
+    if let Some((provider, base_url, model, stored_key, temperature, timeout_sec)) = row {
+        let api_key = decrypt_secret(&stored_key).unwrap_or_default();
         Ok(AiProviderConfig {
             provider,
             base_url,
@@ -111,6 +217,7 @@ pub fn save_company_ai_config(
         cfg.api_key.trim().to_string()
     };
 
+    let encrypted_key = encrypt_secret(&final_key)?;
     conn.execute(
         "INSERT INTO company_ai_config (company_id, provider, base_url, model, api_key, temperature, timeout_sec, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -127,7 +234,7 @@ pub fn save_company_ai_config(
             provider,
             cfg.base_url.trim(),
             cfg.model.trim(),
-            final_key,
+            encrypted_key,
             cfg.temperature.clamp(0.0, 1.0),
             cfg.timeout_sec.clamp(5, 120) as i64,
             updated_at

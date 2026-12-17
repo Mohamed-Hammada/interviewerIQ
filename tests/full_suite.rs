@@ -1446,3 +1446,43 @@ async fn test_v6_ai_provider_mock_server_positions_modes_and_compare() {
     assert_eq!(cmp["candidates"].as_array().unwrap().len(), 1);
     assert_eq!(cmp["candidates"][0]["has_resume"], true);
 }
+
+
+#[test]
+fn test_ai_api_key_encrypted_at_rest_in_sqlite() {
+    let secret = "sk-live-super-secret-key-987654";
+    let c1 = interview_iq::ai::encrypt_secret(secret).unwrap();
+    let c2 = interview_iq::ai::encrypt_secret(secret).unwrap();
+    assert!(c1.starts_with("enc:v1:"));
+    assert!(!c1.contains(secret), "Plaintext secret must never appear in ciphertext");
+    assert_ne!(c1, c2, "Fresh random 96-bit nonce must produce distinct ciphertexts");
+    assert_eq!(interview_iq::ai::decrypt_secret(&c1).unwrap(), secret);
+    assert_eq!(interview_iq::ai::decrypt_secret(&c2).unwrap(), secret);
+
+    let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
+    let conn = pool.conn.lock().unwrap();
+    let cfg = interview_iq::ai::AiProviderConfig {
+        provider: "openai".into(),
+        base_url: "https://api.openai.com/v1".into(),
+        model: "gpt-4o-mini".into(),
+        api_key: secret.into(),
+        temperature: 0.2,
+        timeout_sec: 20,
+    };
+    interview_iq::ai::save_company_ai_config(&conn, "default-company", &cfg, "2026-12-17T00:00:00Z").unwrap();
+
+    // Verify raw DB column is encrypted at rest
+    let raw_col: String = conn
+        .query_row(
+            "SELECT api_key FROM company_ai_config WHERE company_id = 'default-company'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(raw_col.starts_with("enc:v1:"));
+    assert!(!raw_col.contains(secret));
+
+    // Verify loader transparently decrypts
+    let loaded = interview_iq::ai::load_company_ai_config(&conn, "default-company").unwrap();
+    assert_eq!(loaded.api_key, secret);
+}
