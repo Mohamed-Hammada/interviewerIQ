@@ -33,7 +33,9 @@ fn ensure_session_tenant(conn: &Connection, session_id: &str, company_id: &str) 
         |r| r.get(0),
     )?;
     if exists == 0 {
-        return Err(AppError::NotFound(format!("Session {session_id} not found")));
+        return Err(AppError::NotFound(format!(
+            "Session {session_id} not found"
+        )));
     }
     Ok(())
 }
@@ -50,7 +52,10 @@ pub fn api_router(pool: DbPool) -> Router {
         .route("/api/iam/users/:id/companies", put(iam_set_user_companies))
         .route("/api/iam/audit", get(iam_list_audit))
         .route("/api/companies", get(list_companies).post(create_company))
-        .route("/api/interviewers", get(list_interviewers).post(create_interviewer))
+        .route(
+            "/api/interviewers",
+            get(list_interviewers).post(create_interviewer),
+        )
         .route("/api/dashboard", get(get_dashboard))
         .route("/api/dashboard/analytics", get(get_dashboard_analytics))
         .route("/api/analytics/calibration", get(get_calibration_analytics))
@@ -65,7 +70,10 @@ pub fn api_router(pool: DbPool) -> Router {
         .route("/api/panels/:id/submit", post(submit_panel_evaluation))
         .route("/api/panels/:id/close", post(close_panel))
         .route("/api/positions", get(list_positions).post(create_position))
-        .route("/api/positions/:id", put(update_position).delete(delete_position))
+        .route(
+            "/api/positions/:id",
+            put(update_position).delete(delete_position),
+        )
         .route("/api/candidates/compare", get(compare_candidates))
         .route("/api/ai/config", get(get_ai_config).put(update_ai_config))
         .route("/api/ai/test", post(test_ai_connection))
@@ -80,10 +88,18 @@ pub fn api_router(pool: DbPool) -> Router {
         .route("/api/questions/validate", get(validate_current_bank))
         .route("/api/questions/import", post(import_questions_api))
         .route("/api/questions/export", get(export_questions_api))
-        .route("/api/questions/:id", get(get_question).put(update_question).delete(retire_question))
+        .route(
+            "/api/questions/:id",
+            get(get_question)
+                .put(update_question)
+                .delete(retire_question),
+        )
         .route("/api/questions/:id/review", post(mark_question_reviewed))
         .route("/api/questions/:id/customize", post(customize_question))
-        .route("/api/candidates", get(list_candidates).post(create_candidate))
+        .route(
+            "/api/candidates",
+            get(list_candidates).post(create_candidate),
+        )
         .route(
             "/api/candidates/:id",
             get(get_candidate_history)
@@ -93,12 +109,30 @@ pub fn api_router(pool: DbPool) -> Router {
         .route("/api/sessions", get(list_sessions).post(start_session))
         .route("/api/sessions/:id", get(get_session_detail))
         .route("/api/sessions/:id/ask", post(ask_session_question))
-        .route("/api/sessions/:id/questions/:sq_id/evaluate", post(evaluate_session_question))
-        .route("/api/sessions/:id/questions/:sq_id/notes", put(autosave_question_notes))
-        .route("/api/sessions/:id/questions/:sq_id/steps", put(update_incident_steps))
-        .route("/api/sessions/:id/topics/:topic_slug", put(update_session_topic))
-        .route("/api/sessions/:id/business", get(get_business_assessment).put(save_business_assessment))
-        .route("/api/sessions/:id/sysdesign", get(get_sysdesign_assessment).put(save_sysdesign_assessment))
+        .route(
+            "/api/sessions/:id/questions/:sq_id/evaluate",
+            post(evaluate_session_question),
+        )
+        .route(
+            "/api/sessions/:id/questions/:sq_id/notes",
+            put(autosave_question_notes),
+        )
+        .route(
+            "/api/sessions/:id/questions/:sq_id/steps",
+            put(update_incident_steps),
+        )
+        .route(
+            "/api/sessions/:id/topics/:topic_slug",
+            put(update_session_topic),
+        )
+        .route(
+            "/api/sessions/:id/business",
+            get(get_business_assessment).put(save_business_assessment),
+        )
+        .route(
+            "/api/sessions/:id/sysdesign",
+            get(get_sysdesign_assessment).put(save_sysdesign_assessment),
+        )
         .route("/api/sessions/:id/wrapup", put(save_session_wrapup))
         .route("/api/sessions/:id/timer", put(update_session_timer))
         .route("/api/sessions/:id/report", get(get_session_report))
@@ -113,11 +147,24 @@ async fn auth_login(
 ) -> AppResult<Json<Value>> {
     let email = req.email.trim().to_lowercase();
     if email.is_empty() || req.password.is_empty() {
-        return Err(AppError::Validation("Email and password are required".into()));
+        return Err(AppError::Validation(
+            "Email and password are required".into(),
+        ));
     }
     crate::iam::check_login_rate_limit(&email)?;
     let conn = pool.conn.lock().unwrap();
-    let row: Option<(String, String, String, String, String, String, String, String, i64)> = conn
+    type LoginRow = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        i64,
+    );
+    let row: Option<LoginRow> = conn
         .query_row(
             "SELECT u.id, u.company_id, c.name, c.plan, u.display_name, u.email, u.role, u.password_hash, u.is_active
              FROM interviewer u
@@ -140,13 +187,26 @@ async fn auth_login(
         )
         .ok();
 
-    let Some((user_id, company_id, company_name, company_plan, name, stored_email, role, pw_hash, is_active)) = row else {
+    let Some((
+        user_id,
+        company_id,
+        company_name,
+        company_plan,
+        name,
+        stored_email,
+        role,
+        pw_hash,
+        is_active,
+    )) = row
+    else {
         crate::iam::record_login_failure(&email);
         return Err(AppError::Unauthorized("Invalid email or password".into()));
     };
 
     if is_active == 0 {
-        return Err(AppError::Forbidden("This account has been disabled by your administrator".into()));
+        return Err(AppError::Forbidden(
+            "This account has been disabled by your administrator".into(),
+        ));
     }
     if !crate::iam::verify_password(&req.password, &pw_hash) {
         crate::iam::record_login_failure(&email);
@@ -201,13 +261,19 @@ async fn auth_register(
     let admin_name = req.admin_name.trim().to_string();
     let email = req.email.trim().to_lowercase();
     if company_name.is_empty() || admin_name.is_empty() || email.is_empty() {
-        return Err(AppError::Validation("Company name, admin name, and email are required".into()));
+        return Err(AppError::Validation(
+            "Company name, admin name, and email are required".into(),
+        ));
     }
     if !email.contains('@') {
-        return Err(AppError::Validation("Please enter a valid email address".into()));
+        return Err(AppError::Validation(
+            "Please enter a valid email address".into(),
+        ));
     }
     if req.password.len() < 6 {
-        return Err(AppError::Validation("Password must be at least 6 characters".into()));
+        return Err(AppError::Validation(
+            "Password must be at least 6 characters".into(),
+        ));
     }
 
     let conn = pool.conn.lock().unwrap();
@@ -217,7 +283,9 @@ async fn auth_register(
         |r| r.get(0),
     )?;
     if dup > 0 {
-        return Err(AppError::Validation("An account with this email already exists".into()));
+        return Err(AppError::Validation(
+            "An account with this email already exists".into(),
+        ));
     }
 
     let company_id = new_id();
@@ -386,13 +454,19 @@ async fn iam_create_user(
     let email = req.email.trim().to_lowercase();
     let role = req.role.trim().to_lowercase();
     if name.is_empty() || email.is_empty() || !email.contains('@') {
-        return Err(AppError::Validation("Valid name and email are required".into()));
+        return Err(AppError::Validation(
+            "Valid name and email are required".into(),
+        ));
     }
     if req.password.len() < 6 {
-        return Err(AppError::Validation("Password must be at least 6 characters".into()));
+        return Err(AppError::Validation(
+            "Password must be at least 6 characters".into(),
+        ));
     }
     if !crate::iam::is_valid_role(&role) {
-        return Err(AppError::Validation("Role must be admin, interviewer, or viewer".into()));
+        return Err(AppError::Validation(
+            "Role must be admin, interviewer, or viewer".into(),
+        ));
     }
     let dup: i64 = conn.query_row(
         "SELECT COUNT(*) FROM interviewer WHERE lower(email) = ?1",
@@ -400,7 +474,9 @@ async fn iam_create_user(
         |r| r.get(0),
     )?;
     if dup > 0 {
-        return Err(AppError::Validation("An account with this email already exists".into()));
+        return Err(AppError::Validation(
+            "An account with this email already exists".into(),
+        ));
     }
 
     let id = new_id();
@@ -454,11 +530,20 @@ async fn iam_update_user(
             "SELECT display_name, email, role, is_active, last_login_at, created_at
              FROM interviewer WHERE id = ?1 AND company_id = ?2",
             params![target_id, auth.company_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .ok();
-    let (old_name, email, old_role, old_active, last_login_at, created_at) = existing
-        .ok_or_else(|| AppError::NotFound(format!("User {target_id} not found")))?;
+    let (old_name, email, old_role, old_active, last_login_at, created_at) =
+        existing.ok_or_else(|| AppError::NotFound(format!("User {target_id} not found")))?;
 
     let new_name = req
         .name
@@ -472,7 +557,9 @@ async fn iam_update_user(
         .map(|s| s.trim().to_lowercase())
         .unwrap_or_else(|| old_role.clone());
     if !crate::iam::is_valid_role(&new_role) {
-        return Err(AppError::Validation("Role must be admin, interviewer, or viewer".into()));
+        return Err(AppError::Validation(
+            "Role must be admin, interviewer, or viewer".into(),
+        ));
     }
     let new_active = req.is_active.unwrap_or(old_active != 0);
 
@@ -492,11 +579,18 @@ async fn iam_update_user(
 
     conn.execute(
         "UPDATE interviewer SET display_name = ?2, role = ?3, is_active = ?4 WHERE id = ?1",
-        params![target_id, new_name, new_role, if new_active { 1 } else { 0 }],
+        params![
+            target_id,
+            new_name,
+            new_role,
+            if new_active { 1 } else { 0 }
+        ],
     )?;
     if let Some(pw) = req.password.as_deref().filter(|s| !s.is_empty()) {
         if pw.len() < 6 {
-            return Err(AppError::Validation("New password must be at least 6 characters".into()));
+            return Err(AppError::Validation(
+                "New password must be at least 6 characters".into(),
+            ));
         }
         let pw_hash = crate::iam::hash_password(pw);
         conn.execute(
@@ -615,7 +709,9 @@ async fn iam_set_user_companies(
 
     let role = req.role.trim().to_lowercase();
     if !crate::iam::is_valid_role(&role) {
-        return Err(AppError::Validation("Role must be admin, interviewer, or viewer".into()));
+        return Err(AppError::Validation(
+            "Role must be admin, interviewer, or viewer".into(),
+        ));
     }
     let admin_company_ids: Vec<&str> = auth
         .allowed_companies
@@ -624,7 +720,9 @@ async fn iam_set_user_companies(
         .map(|c| c.company_id.as_str())
         .collect();
     if req.company_ids.is_empty() {
-        return Err(AppError::Validation("User must belong to at least one company".into()));
+        return Err(AppError::Validation(
+            "User must belong to at least one company".into(),
+        ));
     }
     for cid in &req.company_ids {
         if !admin_company_ids.contains(&cid.as_str()) {
@@ -641,7 +739,9 @@ async fn iam_set_user_companies(
         )
         .map_err(|_| AppError::NotFound(format!("User {target_id} not found")))?;
     if !admin_company_ids.contains(&primary_company.as_str()) {
-        return Err(AppError::Forbidden("Cannot modify a user outside your managed companies".into()));
+        return Err(AppError::Forbidden(
+            "Cannot modify a user outside your managed companies".into(),
+        ));
     }
 
     // Replace memberships across admin-managed companies
@@ -668,10 +768,16 @@ async fn iam_set_user_companies(
         "USER_COMPANIES_UPDATED",
         "user",
         Some(&target_id),
-        &format!("Granted access to {} company workspace(s) with role {}", req.company_ids.len(), role),
+        &format!(
+            "Granted access to {} company workspace(s) with role {}",
+            req.company_ids.len(),
+            role
+        ),
     );
     let updated = crate::iam::load_allowed_companies(&conn, &target_id)?;
-    Ok(Json(json!({ "user_id": target_id, "allowed_companies": updated })))
+    Ok(Json(
+        json!({ "user_id": target_id, "allowed_companies": updated }),
+    ))
 }
 
 async fn create_company(
@@ -844,7 +950,12 @@ async fn get_dashboard_analytics(
     ))?;
     let mut decided_total: i64 = 0;
     let mut hired_total: i64 = 0;
-    for row in dec_stmt.query_map(params_ref.as_slice(), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.flatten() {
+    for row in dec_stmt
+        .query_map(params_ref.as_slice(), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .flatten()
+    {
         *dec_counts.entry(row.0.clone()).or_insert(0) += row.1;
         if row.0 != "PENDING" {
             decided_total += row.1;
@@ -951,7 +1062,11 @@ async fn get_dashboard_analytics(
             params![co.company_id],
             |r| r.get(0),
         )?;
-        let hr = if decided > 0 { ((hires as f64 / decided as f64) * 100.0).round() as i64 } else { 0 };
+        let hr = if decided > 0 {
+            ((hires as f64 / decided as f64) * 100.0).round() as i64
+        } else {
+            0
+        };
         company_breakdown.push(json!({
             "company_id": co.company_id,
             "company_name": co.company_name,
@@ -1171,7 +1286,8 @@ async fn list_topics(
                 (SELECT COUNT(*) FROM question q WHERE q.topic_id = t.id AND q.status != 'retired')
          FROM topic t ORDER BY t.display_order, t.slug",
     )?;
-    let topics_raw: Vec<(String, String, String, String, String, i32, bool, usize)> = stmt
+    type TopicRow = (String, String, String, String, String, i32, bool, usize);
+    let topics_raw: Vec<TopicRow> = stmt
         .query_map([], |r| {
             Ok((
                 r.get(0)?,
@@ -1389,7 +1505,8 @@ async fn list_questions(
 ) -> AppResult<Json<Vec<QuestionSpec>>> {
     let conn = pool.conn.lock().unwrap();
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
-    let all = load_questions_for_company(&conn, &auth.company_id, f.include_retired.unwrap_or(false))?;
+    let all =
+        load_questions_for_company(&conn, &auth.company_id, f.include_retired.unwrap_or(false))?;
     let q_lower = f.search.as_ref().map(|s| s.to_lowercase());
     let filtered: Vec<QuestionSpec> = all
         .into_iter()
@@ -1486,7 +1603,9 @@ async fn upsert_question(
         Some(&q.id),
         &format!("Saved company-owned question {}", q.id),
     );
-    Ok(Json(json!({"id": q.id, "company_id": auth.company_id, "validation": report})))
+    Ok(Json(
+        json!({"id": q.id, "company_id": auth.company_id, "validation": report}),
+    ))
 }
 
 async fn update_question(
@@ -1512,7 +1631,9 @@ async fn update_question(
         Some(&id),
         &format!("Updated company-owned question {}", id),
     );
-    Ok(Json(json!({"id": id, "company_id": auth.company_id, "validation": report})))
+    Ok(Json(
+        json!({"id": id, "company_id": auth.company_id, "validation": report}),
+    ))
 }
 
 async fn customize_question(
@@ -1567,7 +1688,11 @@ async fn retire_question(
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
     crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_DELETE)?;
     let existing_co: Option<String> = conn
-        .query_row("SELECT company_id FROM question WHERE id = ?1", params![id], |r| r.get(0))
+        .query_row(
+            "SELECT company_id FROM question WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
         .ok();
     match existing_co.as_deref() {
         None => return Err(AppError::NotFound(format!("Question '{id}' not found"))),
@@ -1610,13 +1735,18 @@ async fn mark_question_reviewed(
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
     crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
     let existing_co: Option<String> = conn
-        .query_row("SELECT company_id FROM question WHERE id = ?1", params![id], |r| r.get(0))
+        .query_row(
+            "SELECT company_id FROM question WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
         .ok();
     match existing_co.as_deref() {
         None => return Err(AppError::NotFound(format!("Question '{id}' not found"))),
         Some("global") => {
             return Err(AppError::Forbidden(
-                "Global questions are immutable. Customize a company copy to review or edit.".into(),
+                "Global questions are immutable. Customize a company copy to review or edit."
+                    .into(),
             ))
         }
         Some(eco) if eco != auth.company_id => {
@@ -1690,7 +1820,11 @@ async fn import_questions_api(
         "QUESTIONS_IMPORTED",
         "question",
         None,
-        &format!("Imported {} company-owned question(s) ({})", parsed.len(), req.format),
+        &format!(
+            "Imported {} company-owned question(s) ({})",
+            parsed.len(),
+            req.format
+        ),
     );
     Ok(Json(json!({
         "imported": parsed.len(),
@@ -1798,7 +1932,9 @@ async fn create_candidate(
     Json(req): Json<CreateCandidateReq>,
 ) -> AppResult<Json<CandidateDto>> {
     if req.display_name.trim().is_empty() {
-        return Err(AppError::Validation("Candidate name/alias is required".into()));
+        return Err(AppError::Validation(
+            "Candidate name/alias is required".into(),
+        ));
     }
     let conn = pool.conn.lock().unwrap();
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
@@ -1851,7 +1987,9 @@ async fn update_candidate(
     Json(req): Json<UpdateCandidateReq>,
 ) -> AppResult<Json<CandidateDto>> {
     if req.display_name.trim().is_empty() {
-        return Err(AppError::Validation("Candidate name/alias is required".into()));
+        return Err(AppError::Validation(
+            "Candidate name/alias is required".into(),
+        ));
     }
     let conn = pool.conn.lock().unwrap();
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
@@ -2148,7 +2286,9 @@ async fn start_session(
         |r| r.get(0),
     )?;
     if cand_exists == 0 {
-        return Err(AppError::NotFound("Candidate not found in this company".into()));
+        return Err(AppError::NotFound(
+            "Candidate not found in this company".into(),
+        ));
     }
 
     // Ensure valid interviewer_id belongs to company or fallback to first company interviewer
@@ -2192,7 +2332,13 @@ async fn start_session(
             starts.insert(t.topic_slug.clone(), t.start_level);
         }
     } else if weights.is_empty() {
-        for slug in ["java-core", "spring", "databases", "microservices", "messaging"] {
+        for slug in [
+            "java-core",
+            "spring",
+            "databases",
+            "microservices",
+            "messaging",
+        ] {
             weights.insert(slug.into(), 1.5);
             starts.insert(slug.into(), default_starting_level(&role, slug));
         }
@@ -2301,7 +2447,10 @@ async fn start_session(
         "SESSION_STARTED",
         "interview_session",
         Some(&session_id),
-        &format!("Started {} interview for candidate {}", role, req.candidate_id),
+        &format!(
+            "Started {} interview for candidate {}",
+            role, req.candidate_id
+        ),
     );
     let detail = build_session_detail(&conn, &session_id)?;
     Ok(Json(detail))
@@ -2385,7 +2534,10 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
         )
         .map_err(|_| AppError::NotFound(format!("Session '{session_id}' not found")))?;
 
-    let target_role = header["target_role"].as_str().unwrap_or("senior").to_string();
+    let target_role = header["target_role"]
+        .as_str()
+        .unwrap_or("senior")
+        .to_string();
 
     // Load session topics
     let mut t_stmt = conn.prepare(
@@ -2460,7 +2612,7 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
     let mut asked_json = Vec::new();
     let mut history_records = Vec::new();
 
-    let sq_rows: Vec<(
+    type SessionQuestionRow = (
         String,
         String,
         Option<String>,
@@ -2486,7 +2638,8 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
         Option<i32>,
         Option<i32>,
         Option<String>,
-    )> = sq_stmt
+    );
+    let sq_rows: Vec<SessionQuestionRow> = sq_stmt
         .query_map(params![session_id], |r| {
             Ok((
                 r.get(0)?,
@@ -2539,10 +2692,7 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
         }
 
         if let (Some(outcome), Some(score)) = (&row.13, row.14) {
-            let qid = row
-                .2
-                .clone()
-                .unwrap_or_else(|| format!("ADHOC-{}", row.3));
+            let qid = row.2.clone().unwrap_or_else(|| format!("ADHOC-{}", row.3));
             let sub = snap["subtopic"].as_str().unwrap_or("general").to_string();
             let lvl = snap["level"].as_i64().unwrap_or(row.7 as i64) as i32;
             let qtype = snap["type"].as_str().unwrap_or("scenario").to_string();
@@ -3194,7 +3344,11 @@ async fn save_sysdesign_assessment(
     crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
     ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
     let calc_mean = |m: &BTreeMap<String, i32>| -> Option<f64> {
-        let vals: Vec<i32> = m.values().copied().filter(|v| (1..=6).contains(v)).collect();
+        let vals: Vec<i32> = m
+            .values()
+            .copied()
+            .filter(|v| (1..=6).contains(v))
+            .collect();
         if vals.is_empty() {
             None
         } else {
@@ -3355,7 +3509,8 @@ async fn update_session_timer(
     }
 
     let mut active_sq_time_spent_sec: Option<i32> = None;
-    if let (Some(sq_id), Some(sq_sec)) = (req.active_sq_id.as_deref(), req.active_sq_time_spent_sec) {
+    if let (Some(sq_id), Some(sq_sec)) = (req.active_sq_id.as_deref(), req.active_sq_time_spent_sec)
+    {
         let clamped_sq = sq_sec.max(0);
         conn.execute(
             "UPDATE session_question SET time_spent_sec = ?1 WHERE id = ?2 AND session_id = ?3",
@@ -3473,7 +3628,7 @@ async fn export_session_report(
 }
 
 fn compute_full_report(conn: &Connection, session_id: &str) -> AppResult<FullReportPayload> {
-    let (cand_name, target_role, started_at, completed_at, elapsed_sec, feeling, rec, rat, interviewer_name, company_name): (
+    type ReportHeaderRow = (
         String,
         String,
         String,
@@ -3484,7 +3639,19 @@ fn compute_full_report(conn: &Connection, session_id: &str) -> AppResult<FullRep
         String,
         String,
         String,
-    ) = conn
+    );
+    let (
+        cand_name,
+        target_role,
+        started_at,
+        completed_at,
+        elapsed_sec,
+        feeling,
+        rec,
+        rat,
+        interviewer_name,
+        company_name,
+    ): ReportHeaderRow = conn
         .query_row(
             "SELECT c.display_name, s.target_role, s.started_at, s.completed_at, s.elapsed_sec,
                     s.feeling_score, s.final_recommendation, s.final_rationale,
@@ -3769,11 +3936,12 @@ fn load_settings_map(conn: &Connection, company_id: &str) -> AppResult<BTreeMap<
     {
         map.insert(r.0, r.1);
     }
-    let mut cstmt = conn.prepare(
-        "SELECT setting_key, setting_value FROM company_setting WHERE company_id = ?1",
-    )?;
+    let mut cstmt = conn
+        .prepare("SELECT setting_key, setting_value FROM company_setting WHERE company_id = ?1")?;
     for r in cstmt
-        .query_map(params![company_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .query_map(params![company_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
         .flatten()
     {
         map.insert(r.0, r.1);
@@ -3797,10 +3965,9 @@ fn sanitize_slug(s: &str) -> String {
 #[derive(Serialize)]
 struct DummyKeep;
 
-
 /* ==========================================================================
-   PHASE 1 P0-A: JOB DESCRIPTION -> INTERVIEW BLUEPRINT + GAP DETECTOR
-   ========================================================================== */
+PHASE 1 P0-A: JOB DESCRIPTION -> INTERVIEW BLUEPRINT + GAP DETECTOR
+========================================================================== */
 
 async fn list_blueprints(
     State(pool): State<DbPool>,
@@ -3821,7 +3988,8 @@ async fn list_blueprints(
             let comps: Value = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or(json!([]));
             let plan: Value = serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or(json!({}));
             let gaps: Value = serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or(json!([]));
-            let insights: Value = serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or(json!({}));
+            let insights: Value =
+                serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or(json!({}));
             Ok(json!({
                 "id": r.get::<_, String>(0)?,
                 "title": r.get::<_, String>(1)?,
@@ -3851,7 +4019,9 @@ async fn analyze_jd_blueprint(
     Json(req): Json<AnalyzeJdReq>,
 ) -> AppResult<Json<Value>> {
     if req.raw_jd_text.trim().is_empty() {
-        return Err(AppError::Validation("Job description text is required".into()));
+        return Err(AppError::Validation(
+            "Job description text is required".into(),
+        ));
     }
     let (auth, bank, ai_cfg) = {
         let conn = pool.conn.lock().unwrap();
@@ -3863,11 +4033,8 @@ async fn analyze_jd_blueprint(
     };
 
     // Always run deterministic Question Bank coverage validation as fallback ground truth
-    let det_analysis = crate::blueprint::analyze_job_description(
-        &req.raw_jd_text,
-        Some(&req.target_role),
-        &bank,
-    );
+    let det_analysis =
+        crate::blueprint::analyze_job_description(&req.raw_jd_text, Some(&req.target_role), &bank);
 
     let prompt_version = crate::blueprint::JD_BLUEPRINT_PROMPT_VERSION;
     let mut final_analysis = det_analysis;
@@ -3895,7 +4062,10 @@ async fn analyze_jd_blueprint(
                     obj.remove("question_ids");
                     obj.remove("sample_question_ids");
                     obj.remove("sample_question_id");
-                    if let Some(arr) = obj.get_mut("required_competencies").and_then(|v| v.as_array_mut()) {
+                    if let Some(arr) = obj
+                        .get_mut("required_competencies")
+                        .and_then(|v| v.as_array_mut())
+                    {
                         for item in arr {
                             if let Some(iobj) = item.as_object_mut() {
                                 iobj.remove("question_ids");
@@ -4097,7 +4267,10 @@ async fn update_blueprint(
         "BLUEPRINT_UPDATED",
         "jd_blueprint",
         Some(&id),
-        &format!("Interviewer reviewed and updated blueprint '{}'", req.title.trim()),
+        &format!(
+            "Interviewer reviewed and updated blueprint '{}'",
+            req.title.trim()
+        ),
     );
     Ok(Json(json!({
         "id": id,
@@ -4127,8 +4300,8 @@ async fn delete_blueprint(
 }
 
 /* ==========================================================================
-   PHASE 1 P0-C: INTERVIEWER CALIBRATION ANALYTICS
-   ========================================================================== */
+PHASE 1 P0-C: INTERVIEWER CALIBRATION ANALYTICS
+========================================================================== */
 
 async fn get_calibration_analytics(
     State(pool): State<DbPool>,
@@ -4147,7 +4320,9 @@ async fn get_calibration_analytics(
         Some(s) if s.eq_ignore_ascii_case("all") => allowed_ids.clone(),
         Some(cid) if !cid.is_empty() => {
             if !allowed_ids.iter().any(|x| x == cid) {
-                return Err(AppError::Forbidden("You do not have access to this company".into()));
+                return Err(AppError::Forbidden(
+                    "You do not have access to this company".into(),
+                ));
             }
             vec![cid.to_string()]
         }
@@ -4211,15 +4386,27 @@ async fn get_calibration_analytics(
     };
 
     // Group by interviewer
-    let mut by_iv: BTreeMap<String, (String, String, Vec<f64>, std::collections::HashSet<String>, usize)> =
-        BTreeMap::new();
+    type InterviewerCalAcc = (
+        String,
+        String,
+        Vec<f64>,
+        std::collections::HashSet<String>,
+        usize,
+    );
+    let mut by_iv: BTreeMap<String, InterviewerCalAcc> = BTreeMap::new();
     // Group by topic -> interviewer -> scores
     let mut by_topic: BTreeMap<String, (String, BTreeMap<String, Vec<f64>>)> = BTreeMap::new();
 
     for s in &samples {
-        let entry = by_iv
-            .entry(s.iv_id.clone())
-            .or_insert_with(|| (s.iv_name.clone(), s.co_name.clone(), Vec::new(), std::collections::HashSet::new(), 0));
+        let entry = by_iv.entry(s.iv_id.clone()).or_insert_with(|| {
+            (
+                s.iv_name.clone(),
+                s.co_name.clone(),
+                Vec::new(),
+                std::collections::HashSet::new(),
+                0,
+            )
+        });
         entry.2.push(s.score);
         entry.3.insert(s.session_id.clone());
         if s.memo_flagged {
@@ -4229,7 +4416,11 @@ async fn get_calibration_analytics(
         let t_entry = by_topic
             .entry(s.topic_slug.clone())
             .or_insert_with(|| (s.topic_name.clone(), BTreeMap::new()));
-        t_entry.1.entry(s.iv_name.clone()).or_default().push(s.score);
+        t_entry
+            .1
+            .entry(s.iv_name.clone())
+            .or_default()
+            .push(s.score);
     }
 
     let mut interviewers = Vec::new();
@@ -4298,8 +4489,8 @@ async fn get_calibration_analytics(
 }
 
 /* ==========================================================================
-   PHASE 1 P0-D: MULTI-INTERVIEWER PANEL & BLIND HIRING DEBRIEF
-   ========================================================================== */
+PHASE 1 P0-D: MULTI-INTERVIEWER PANEL & BLIND HIRING DEBRIEF
+========================================================================== */
 
 async fn list_panels(
     State(pool): State<DbPool>,
@@ -4347,7 +4538,9 @@ async fn create_panel(
     crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
 
     if req.title.trim().is_empty() || req.assignments.is_empty() {
-        return Err(AppError::Validation("Panel title and at least one assigned interviewer are required".into()));
+        return Err(AppError::Validation(
+            "Panel title and at least one assigned interviewer are required".into(),
+        ));
     }
     let cand_ok: i64 = conn.query_row(
         "SELECT COUNT(*) FROM candidate WHERE id = ?1 AND company_id = ?2",
@@ -4355,7 +4548,9 @@ async fn create_panel(
         |r| r.get(0),
     )?;
     if cand_ok == 0 {
-        return Err(AppError::NotFound("Candidate not found in this company".into()));
+        return Err(AppError::NotFound(
+            "Candidate not found in this company".into(),
+        ));
     }
 
     let panel_id = new_id();
@@ -4397,7 +4592,11 @@ async fn create_panel(
         "PANEL_CREATED",
         "panel_interview",
         Some(&panel_id),
-        &format!("Created panel '{}' with {} interviewer(s)", req.title.trim(), req.assignments.len()),
+        &format!(
+            "Created panel '{}' with {} interviewer(s)",
+            req.title.trim(),
+            req.assignments.len()
+        ),
     );
 
     build_panel_detail_json(&conn, &panel_id, &auth)
@@ -4527,7 +4726,11 @@ fn build_panel_detail_json(
     let consensus_avg = if submitted_scores.is_empty() || viewer_must_be_blind {
         None
     } else {
-        Some(((submitted_scores.iter().sum::<f64>() / submitted_scores.len() as f64) * 100.0).round() / 100.0)
+        Some(
+            ((submitted_scores.iter().sum::<f64>() / submitted_scores.len() as f64) * 100.0)
+                .round()
+                / 100.0,
+        )
     };
 
     Ok(Json(json!({
@@ -4560,10 +4763,14 @@ async fn submit_panel_evaluation(
     crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
 
     if !(1.0..=6.0).contains(&req.score_summary) {
-        return Err(AppError::Validation("Panel score summary must be between 1.0 and 6.0".into()));
+        return Err(AppError::Validation(
+            "Panel score summary must be between 1.0 and 6.0".into(),
+        ));
     }
     if req.recommendation.trim().is_empty() || req.rationale.trim().is_empty() {
-        return Err(AppError::Validation("Recommendation and written rationale are required".into()));
+        return Err(AppError::Validation(
+            "Recommendation and written rationale are required".into(),
+        ));
     }
 
     let now = now_iso();
@@ -4585,7 +4792,9 @@ async fn submit_panel_evaluation(
         ],
     )?;
     if changed == 0 {
-        return Err(AppError::Forbidden("You are not assigned to this interview panel".into()));
+        return Err(AppError::Forbidden(
+            "You are not assigned to this interview panel".into(),
+        ));
     }
 
     // If all panelists have submitted, advance panel to 'debrief'
@@ -4610,7 +4819,11 @@ async fn submit_panel_evaluation(
         "PANEL_SUBMITTED",
         "panel_interview",
         Some(&panel_id),
-        &format!("Submitted independent scorecard ({:.2}/6, {})", req.score_summary, req.recommendation.trim().to_uppercase()),
+        &format!(
+            "Submitted independent scorecard ({:.2}/6, {})",
+            req.score_summary,
+            req.recommendation.trim().to_uppercase()
+        ),
     );
 
     build_panel_detail_json(&conn, &panel_id, &auth)
@@ -4627,7 +4840,9 @@ async fn close_panel(
     crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
 
     if req.final_decision.trim().is_empty() || req.final_summary.trim().is_empty() {
-        return Err(AppError::Validation("Final decision and hiring debrief summary are required".into()));
+        return Err(AppError::Validation(
+            "Final decision and hiring debrief summary are required".into(),
+        ));
     }
     let now = now_iso();
     let changed = conn.execute(
@@ -4654,20 +4869,19 @@ async fn close_panel(
         "PANEL_CLOSED",
         "panel_interview",
         Some(&panel_id),
-        &format!("Final Hiring Debrief decision: {}", req.final_decision.trim().to_uppercase()),
+        &format!(
+            "Final Hiring Debrief decision: {}",
+            req.final_decision.trim().to_uppercase()
+        ),
     );
     build_panel_detail_json(&conn, &panel_id, &auth)
 }
 
-
 /* ==========================================================================
-   V6: CONFIGURABLE MULTI-PROVIDER AI ENGINE (HUMAN-IN-THE-LOOP)
-   ========================================================================== */
+V6: CONFIGURABLE MULTI-PROVIDER AI ENGINE (HUMAN-IN-THE-LOOP)
+========================================================================== */
 
-async fn get_ai_config(
-    State(pool): State<DbPool>,
-    headers: HeaderMap,
-) -> AppResult<Json<Value>> {
+async fn get_ai_config(State(pool): State<DbPool>, headers: HeaderMap) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
     let cfg = crate::ai::load_company_ai_config(&conn, &auth.company_id)?;
@@ -4693,7 +4907,10 @@ async fn update_ai_config(
         "AI_CONFIG_UPDATED",
         "company_ai_config",
         Some(&auth.company_id),
-        &format!("Configured AI provider '{}' (model={})", saved.provider, saved.model),
+        &format!(
+            "Configured AI provider '{}' (model={})",
+            saved.provider, saved.model
+        ),
     );
     Ok(Json(saved.masked_for_ui()))
 }
@@ -4770,7 +4987,9 @@ async fn ai_evaluate_answer_draft(
     Json(req): Json<AiEvalDraftReq>,
 ) -> AppResult<Json<Value>> {
     if req.candidate_answer.trim().is_empty() {
-        return Err(AppError::Validation("Candidate answer notes are required for AI draft analysis".into()));
+        return Err(AppError::Validation(
+            "Candidate answer notes are required for AI draft analysis".into(),
+        ));
     }
     let cfg = {
         let conn = pool.conn.lock().unwrap();
@@ -4810,7 +5029,9 @@ async fn ai_analyze_resume_jd(
     Json(req): Json<AiResumeJdReq>,
 ) -> AppResult<Json<Value>> {
     if req.resume_text.trim().is_empty() || req.jd_text.trim().is_empty() {
-        return Err(AppError::Validation("Both resume text and job description text are required".into()));
+        return Err(AppError::Validation(
+            "Both resume text and job description text are required".into(),
+        ));
     }
     let cfg = {
         let conn = pool.conn.lock().unwrap();
@@ -4841,8 +5062,8 @@ async fn ai_analyze_resume_jd(
 }
 
 /* ==========================================================================
-   V6: JOB POSITIONS & SIDE-BY-SIDE CANDIDATE COMPARISON
-   ========================================================================== */
+V6: JOB POSITIONS & SIDE-BY-SIDE CANDIDATE COMPARISON
+========================================================================== */
 
 async fn list_positions(
     State(pool): State<DbPool>,
@@ -4915,7 +5136,11 @@ async fn create_position(
         "POSITION_CREATED",
         "job_position",
         Some(&id),
-        &format!("Created open position '{}' ({})", req.title.trim(), req.target_role),
+        &format!(
+            "Created open position '{}' ({})",
+            req.title.trim(),
+            req.target_role
+        ),
     );
     Ok(Json(json!({
         "id": id,
@@ -5072,7 +5297,8 @@ async fn compare_candidates(
     let mut insufficient_names: Vec<String> = Vec::new();
 
     for cid in target_ids {
-        let row: Option<(String, String, Option<i32>, String, String, Option<String>)> = conn
+        type CompareCandidateRow = (String, String, Option<i32>, String, String, Option<String>);
+        let row: Option<CompareCandidateRow> = conn
             .query_row(
                 "SELECT display_name, target_role, years_experience, skills_json, resume_text, position_id
                  FROM candidate WHERE id = ?1 AND company_id = ?2",
@@ -5094,27 +5320,30 @@ async fn compare_candidates(
         };
         let skills: Vec<String> = serde_json::from_str(&skills_j).unwrap_or_default();
 
-        let (position_title, blueprint_id, blueprint_prompt_version): (Option<String>, Option<String>, Option<String>) =
-            if let Some(ref pid) = cand_position_id {
-                conn.query_row(
-                    "SELECT jp.title, jp.blueprint_id, COALESCE(bp.prompt_version, '')
+        let (position_title, blueprint_id, blueprint_prompt_version): (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = if let Some(ref pid) = cand_position_id {
+            conn.query_row(
+                "SELECT jp.title, jp.blueprint_id, COALESCE(bp.prompt_version, '')
                      FROM job_position jp
                      LEFT JOIN jd_blueprint bp ON bp.id = jp.blueprint_id
                      WHERE jp.id = ?1 AND jp.company_id = ?2",
-                    params![pid, auth.company_id],
-                    |r| {
-                        let pv: String = r.get(2)?;
-                        Ok((
-                            Some(r.get::<_, String>(0)?),
-                            r.get::<_, Option<String>>(1)?,
-                            if pv.is_empty() { None } else { Some(pv) },
-                        ))
-                    },
-                )
-                .unwrap_or((None, None, None))
-            } else {
-                (None, None, None)
-            };
+                params![pid, auth.company_id],
+                |r| {
+                    let pv: String = r.get(2)?;
+                    Ok((
+                        Some(r.get::<_, String>(0)?),
+                        r.get::<_, Option<String>>(1)?,
+                        if pv.is_empty() { None } else { Some(pv) },
+                    ))
+                },
+            )
+            .unwrap_or((None, None, None))
+        } else {
+            (None, None, None)
+        };
 
         // Latest session metadata for rubric/template/mode compatibility
         let latest_session: Option<(String, String, Option<String>, String, String, String)> = conn
@@ -5125,7 +5354,16 @@ async fn compare_candidates(
                  WHERE s.candidate_id = ?1 AND s.company_id = ?2
                  ORDER BY COALESCE(s.completed_at, s.started_at) DESC LIMIT 1",
                 params![cid, auth.company_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .ok();
 
@@ -5159,7 +5397,12 @@ async fn compare_candidates(
             all_scores.push(pair.2);
             let (ceiling, conf) = latest_report
                 .as_ref()
-                .and_then(|rep| rep.scores.topic_summaries.iter().find(|ts| ts.topic_slug == pair.0))
+                .and_then(|rep| {
+                    rep.scores
+                        .topic_summaries
+                        .iter()
+                        .find(|ts| ts.topic_slug == pair.0)
+                })
                 .map(|ts| (ts.ceiling_level, ts.confidence.clone()))
                 .unwrap_or((0, "low".to_string()));
             cat_map.insert(
@@ -5176,7 +5419,10 @@ async fn compare_candidates(
         let overall_avg = if all_scores.is_empty() {
             None
         } else {
-            Some(((all_scores.iter().sum::<f64>() / all_scores.len() as f64) * 100.0).round() / 100.0)
+            Some(
+                ((all_scores.iter().sum::<f64>() / all_scores.len() as f64) * 100.0).round()
+                    / 100.0,
+            )
         };
 
         let latest_rec: String = conn
@@ -5205,12 +5451,23 @@ async fn compare_candidates(
                 }
             }
             for s in rep.scores.strong_areas.iter().take(3) {
-                strong_areas.push(format!("[{}] L{} ({}/6) — {}", s.topic_slug, s.level, s.score, s.summary_en));
+                strong_areas.push(format!(
+                    "[{}] L{} ({}/6) — {}",
+                    s.topic_slug, s.level, s.score, s.summary_en
+                ));
             }
             for w in rep.scores.weak_areas.iter().take(3) {
-                weak_areas.push(format!("[{}] L{} ({}/6) — {}", w.topic_slug, w.level, w.score, w.summary_en));
+                weak_areas.push(format!(
+                    "[{}] L{} ({}/6) — {}",
+                    w.topic_slug, w.level, w.score, w.summary_en
+                ));
             }
-            for a in rep.answers.iter().filter(|a| !a.notes.trim().is_empty()).take(4) {
+            for a in rep
+                .answers
+                .iter()
+                .filter(|a| !a.notes.trim().is_empty())
+                .take(4)
+            {
                 human_notes.push(format!("[{}] {}", a.topic_slug, a.notes.trim()));
             }
             if rep.scores.assessment_readiness.status == "Insufficient Evidence" {
@@ -5228,11 +5485,21 @@ async fn compare_candidates(
                 smode.clone(),
                 srat.clone(),
             ),
-            None => (None, role.clone(), "none".into(), "none".into(), String::new()),
+            None => (
+                None,
+                role.clone(),
+                "none".into(),
+                "none".into(),
+                String::new(),
+            ),
         };
 
         seen_roles.insert(sess_role.to_lowercase());
-        seen_positions.insert(cand_position_id.clone().unwrap_or_else(|| "unassigned".into()));
+        seen_positions.insert(
+            cand_position_id
+                .clone()
+                .unwrap_or_else(|| "unassigned".into()),
+        );
         if sess_id.is_some() {
             seen_templates.insert(sess_tpl.clone());
             seen_modes.insert(sess_mode.clone());
@@ -5340,9 +5607,8 @@ async fn compare_candidates(
             ));
         }
         if seen_blueprints.len() > 1 {
-            compat_warnings.push(
-                "Candidates are linked to different JD blueprint versions.".into(),
-            );
+            compat_warnings
+                .push("Candidates are linked to different JD blueprint versions.".into());
         }
     }
     if !insufficient_names.is_empty() {

@@ -20,12 +20,19 @@ flowchart LR
 
 ## 2. Database Schema & PostgreSQL Migration Path
 
-All DDL in [`migrations/V1__initial_schema.sql`](migrations/V1__initial_schema.sql) adheres to portable ANSI SQL:
+All DDL across [`migrations/V1__initial_schema.sql`](migrations/V1__initial_schema.sql) through `migrations/V9__interview_time_management.sql` adheres to portable ANSI SQL:
 - Application-generated UUIDv4 `TEXT` primary keys (no SQLite `AUTOINCREMENT` or `rowid`).
 - UTC ISO-8601 `TEXT` timestamps.
-- Normalized relational tables (`topic`, `subtopic`, `question`, `question_version`, `question_text`, `knowledge_point`, `question_link`, `question_tag`, `candidate`, `interview_template`, `domain_template`, `interview_session`, `session_topic`, `session_question`, `answer_evaluation`, `answer_knowledge_point_result`, `interviewer_note`, `business_assessment`, `system_design_assessment`, `score_snapshot`, `report_export`, `app_setting`).
+- Strictly additive, non-destructive migrations (`V1` core schema, `V2` multi-tenancy, `V3` IAM/RBAC/audit, `V4` multi-company memberships, `V5` blueprints/evidence/panels, `V6` encrypted AI config/positions/modes, `V7` tenant settings & question isolation, `V8` blueprint provenance & editing, `V9` persistent interview & per-question timing).
+- **Current Persistence**: Single-node bundled SQLite in `WAL` mode with `PRAGMA foreign_keys = ON` and automatic 7-snapshot startup backup rotation in `backups/`.
+
+## 3. Backup, Restore & Data Retention Operations
+
+- **Backup**: Automatically created on every startup (`backups/interview-YYYYMMDD-HHMMSS.db`, 7-file rotation). For hot backups while running, use SQLite's online backup API or `sqlite3 data/interview.db ".backup backups/manual.db"`.
+- **Restore**: Stop the server, delete stale `data/interview.db-wal` / `data/interview.db-shm` sidecar files, copy the chosen snapshot to `data/interview.db`, and start the server.
+- **Data Retention**: No candidate data leaves the host unless an administrator explicitly configures a cloud AI provider (`openai` / `gemini`) in Settings → AI Provider. Candidate deletion cascades to sessions and evaluations; `audit_log` entries are retained for tenant security accountability.
 
 ### Moving to PostgreSQL Later
-1. Apply `migrations/V1__initial_schema.sql` directly to PostgreSQL 15+ via `psql -f migrations/V1__initial_schema.sql` or Flyway/SQLx.
+1. Apply `migrations/V1__initial_schema.sql` through `V9` to PostgreSQL 15+ (adapting SQLite `ALTER TABLE` syntax if consolidating into a fresh baseline).
 2. Export your live question bank via `GET /api/questions/export?format=yaml` (or sync `question-bank/*.yaml`).
-3. Swap the `rusqlite` connection adapter in `src/db.rs` for `sqlx::PgPool` using the identical SQL statements (`?1` -> `$1`).
+3. Swap the `rusqlite` connection adapter in `src/db.rs` for `sqlx::PgPool` using positional `$1` parameters.

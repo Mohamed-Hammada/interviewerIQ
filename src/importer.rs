@@ -28,9 +28,8 @@ pub fn load_bank_dir(bank_dir: &Path) -> AppResult<Vec<QuestionSpec>> {
     let mut all = Vec::new();
     for file in files {
         let raw = fs::read_to_string(&file)?;
-        let parsed = parse_questions_yaml(&raw).map_err(|e| {
-            AppError::Validation(format!("Failed parsing {}: {e}", file.display()))
-        })?;
+        let parsed = parse_questions_yaml(&raw)
+            .map_err(|e| AppError::Validation(format!("Failed parsing {}: {e}", file.display())))?;
         all.extend(parsed);
     }
     Ok(all)
@@ -196,7 +195,9 @@ pub fn export_questions_csv(questions: &[QuestionSpec]) -> AppResult<String> {
             &q.twist_probe.ar,
         ])?;
     }
-    let bytes = wtr.into_inner().map_err(|e| AppError::Validation(e.to_string()))?;
+    let bytes = wtr
+        .into_inner()
+        .map_err(|e| AppError::Validation(e.to_string()))?;
     // Prepend UTF-8 BOM (\u{FEFF}) so Excel / Windows apps open Arabic text as UTF-8 instead of Windows-1252 mojibake
     Ok(format!("\u{FEFF}{}", String::from_utf8_lossy(&bytes)))
 }
@@ -243,9 +244,8 @@ pub fn import_questions_for_company(
     }
 
     let existing_ids: HashSet<String> = {
-        let mut stmt = conn.prepare(
-            "SELECT id FROM question WHERE company_id = 'global' OR company_id = ?1",
-        )?;
+        let mut stmt =
+            conn.prepare("SELECT id FROM question WHERE company_id = 'global' OR company_id = ?1")?;
         let rows = stmt.query_map(params![owner_company_id], |r| r.get::<_, String>(0))?;
         rows.filter_map(|r| r.ok()).collect()
     };
@@ -273,81 +273,92 @@ pub fn import_questions_for_company(
                  LEFT JOIN question_version v ON v.id = q.current_version_id
                  WHERE q.id = ?1",
                 params![q.id],
-                |r| Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get(1)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                        r.get(1)?,
+                    ))
+                },
             )
             .ok();
 
-        if existing_ver.is_none() {
-            tx.execute(
-                "INSERT INTO question
-                 (id, company_id, topic_id, subtopic_id, level, question_type, status, needs_verification, ar_needs_review, source, current_version_id, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?11)",
-                params![
-                    q.id,
-                    owner_company_id,
-                    topic_id,
-                    subtopic_id,
-                    q.level,
-                    q.question_type,
-                    q.status,
-                    i32::from(q.needs_verification),
-                    i32::from(q.ar_needs_review),
-                    q.source,
-                    now
-                ],
-            )?;
-            let ver_id = insert_question_version(&tx, q, 1, &now)?;
-            tx.execute(
-                "UPDATE question SET current_version_id = ?1 WHERE id = ?2",
-                params![ver_id, q.id],
-            )?;
-        } else if create_new_version_on_edit {
-            let (_, cur_num) = existing_ver.unwrap();
-            let next_num = cur_num + 1;
-            let ver_id = insert_question_version(&tx, q, next_num, &now)?;
-            tx.execute(
-                "UPDATE question
-                 SET topic_id = ?1, subtopic_id = ?2, level = ?3, question_type = ?4,
-                     status = ?5, needs_verification = ?6, ar_needs_review = ?7,
-                     current_version_id = ?8, updated_at = ?9
-                 WHERE id = ?10",
-                params![
-                    topic_id,
-                    subtopic_id,
-                    q.level,
-                    q.question_type,
-                    q.status,
-                    i32::from(q.needs_verification),
-                    i32::from(q.ar_needs_review),
-                    ver_id,
-                    now,
-                    q.id
-                ],
-            )?;
-        } else if let Some((ver_id, _)) = existing_ver {
-            // Backfill bilingual hints on existing DB records when YAML bank adds them
-            if !ver_id.is_empty() {
-                if !q.hints.en.is_empty() {
-                    tx.execute(
-                        "UPDATE question_text SET hints_json = ?1
-                         WHERE question_version_id = ?2 AND lang = 'en'
-                           AND (hints_json = '' OR hints_json = '[]')",
-                        params![serde_json::to_string(&q.hints.en)?, ver_id],
-                    )?;
-                }
-                if !q.hints.ar.is_empty() {
-                    tx.execute(
-                        "UPDATE question_text SET hints_json = ?1
-                         WHERE question_version_id = ?2 AND lang = 'ar'
-                           AND (hints_json = '' OR hints_json = '[]')",
-                        params![serde_json::to_string(&q.hints.ar)?, ver_id],
-                    )?;
+        match existing_ver {
+            None => {
+                tx.execute(
+                    "INSERT INTO question
+                     (id, company_id, topic_id, subtopic_id, level, question_type, status, needs_verification, ar_needs_review, source, current_version_id, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?11)",
+                    params![
+                        q.id,
+                        owner_company_id,
+                        topic_id,
+                        subtopic_id,
+                        q.level,
+                        q.question_type,
+                        q.status,
+                        i32::from(q.needs_verification),
+                        i32::from(q.ar_needs_review),
+                        q.source,
+                        now
+                    ],
+                )?;
+                let ver_id = insert_question_version(&tx, q, 1, &now)?;
+                tx.execute(
+                    "UPDATE question SET current_version_id = ?1 WHERE id = ?2",
+                    params![ver_id, q.id],
+                )?;
+            }
+            Some((_, cur_num)) if create_new_version_on_edit => {
+                let next_num = cur_num + 1;
+                let ver_id = insert_question_version(&tx, q, next_num, &now)?;
+                tx.execute(
+                    "UPDATE question
+                     SET topic_id = ?1, subtopic_id = ?2, level = ?3, question_type = ?4,
+                         status = ?5, needs_verification = ?6, ar_needs_review = ?7,
+                         current_version_id = ?8, updated_at = ?9
+                     WHERE id = ?10",
+                    params![
+                        topic_id,
+                        subtopic_id,
+                        q.level,
+                        q.question_type,
+                        q.status,
+                        i32::from(q.needs_verification),
+                        i32::from(q.ar_needs_review),
+                        ver_id,
+                        now,
+                        q.id
+                    ],
+                )?;
+            }
+            Some((ver_id, _)) => {
+                // Backfill bilingual hints on existing DB records when YAML bank adds them
+                if !ver_id.is_empty() {
+                    if !q.hints.en.is_empty() {
+                        tx.execute(
+                            "UPDATE question_text SET hints_json = ?1
+                             WHERE question_version_id = ?2 AND lang = 'en'
+                               AND (hints_json = '' OR hints_json = '[]')",
+                            params![serde_json::to_string(&q.hints.en)?, ver_id],
+                        )?;
+                    }
+                    if !q.hints.ar.is_empty() {
+                        tx.execute(
+                            "UPDATE question_text SET hints_json = ?1
+                             WHERE question_version_id = ?2 AND lang = 'ar'
+                               AND (hints_json = '' OR hints_json = '[]')",
+                            params![serde_json::to_string(&q.hints.ar)?, ver_id],
+                        )?;
+                    }
                 }
             }
         }
 
         // Sync tags idempotently
-        tx.execute("DELETE FROM question_tag WHERE question_id = ?1", params![q.id])?;
+        tx.execute(
+            "DELETE FROM question_tag WHERE question_id = ?1",
+            params![q.id],
+        )?;
         for tag in &q.tags {
             tx.execute(
                 "INSERT INTO question_tag (id, question_id, tag) VALUES (?1, ?2, ?3)",
@@ -476,11 +487,9 @@ fn insert_question_version(
 }
 
 fn ensure_topic(conn: &Connection, slug: &str) -> AppResult<String> {
-    if let Ok(id) = conn.query_row(
-        "SELECT id FROM topic WHERE slug = ?1",
-        params![slug],
-        |r| r.get::<_, String>(0),
-    ) {
+    if let Ok(id) = conn.query_row("SELECT id FROM topic WHERE slug = ?1", params![slug], |r| {
+        r.get::<_, String>(0)
+    }) {
         return Ok(id);
     }
     let id = format!("topic-{slug}");

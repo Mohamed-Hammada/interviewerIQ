@@ -25,13 +25,24 @@ pub fn render_markdown_report(p: &FullReportPayload, lang: &str) -> String {
     // Prepend UTF-8 BOM so Windows editors/viewers always detect UTF-8 for Arabic text
     let mut out = String::from("\u{FEFF}");
     let fmt_opt = |v: Option<f64>| {
-        v.map(|x| format!("{x:.2} / 6.00"))
-            .unwrap_or_else(|| if ar { "غير مقيّم".into() } else { "N/A".into() })
+        v.map(|x| format!("{x:.2} / 6.00")).unwrap_or_else(|| {
+            if ar {
+                "غير مقيّم".into()
+            } else {
+                "N/A".into()
+            }
+        })
     };
 
     if ar {
-        out.push_str(&format!("# تقرير المقابلة التقنية — {}\n\n", p.candidate_name));
-        out.push_str(&format!("- **الشركة:** `{}` | **المحاور:** `{}`\n", p.company_name, p.interviewer_name));
+        out.push_str(&format!(
+            "# تقرير المقابلة التقنية — {}\n\n",
+            p.candidate_name
+        ));
+        out.push_str(&format!(
+            "- **الشركة:** `{}` | **المحاور:** `{}`\n",
+            p.company_name, p.interviewer_name
+        ));
         out.push_str(&format!("- **معرّف الجلسة:** `{}`\n", p.session_id));
         out.push_str(&format!("- **الدور المستهدف:** `{}`\n", p.target_role));
         out.push_str(&format!("- **تاريخ البدء:** `{}`\n", p.started_at));
@@ -200,7 +211,10 @@ pub fn render_markdown_report(p: &FullReportPayload, lang: &str) -> String {
             "# Technical Interview Evidence Report — {}\n\n",
             p.candidate_name
         ));
-        out.push_str(&format!("- **Company:** `{}` | **Interviewer:** `{}`\n", p.company_name, p.interviewer_name));
+        out.push_str(&format!(
+            "- **Company:** `{}` | **Interviewer:** `{}`\n",
+            p.company_name, p.interviewer_name
+        ));
         out.push_str(&format!("- **Session ID:** `{}`\n", p.session_id));
         out.push_str(&format!("- **Target Role:** `{}`\n", p.target_role));
         out.push_str(&format!("- **Started At:** `{}`\n", p.started_at));
@@ -217,7 +231,10 @@ pub fn render_markdown_report(p: &FullReportPayload, lang: &str) -> String {
             }
         ));
         if !p.final_rationale.is_empty() {
-            out.push_str(&format!("- **Decision Rationale:** {}\n", p.final_rationale));
+            out.push_str(&format!(
+                "- **Decision Rationale:** {}\n",
+                p.final_rationale
+            ));
         }
         let r = &p.scores.assessment_readiness;
         out.push_str(&format!(
@@ -438,7 +455,11 @@ pub fn render_html_report(p: &FullReportPayload, lang: &str) -> String {
         "Partially Assessed" => "badge-medium",
         _ => "badge-low",
     };
-    let r_reasons = if ar { &ar_r.reasons_ar } else { &ar_r.reasons_en };
+    let r_reasons = if ar {
+        &ar_r.reasons_ar
+    } else {
+        &ar_r.reasons_en
+    };
     let r_reasons_html: String = r_reasons
         .iter()
         .map(|x| format!("<li>{}</li>", html_esc(x)))
@@ -448,7 +469,11 @@ pub fn render_html_report(p: &FullReportPayload, lang: &str) -> String {
             "{pct}% ({}/{}) · {}: {}%",
             ar_r.assessed_competencies_count,
             ar_r.required_competencies_count,
-            if ar { "اكتمال الأدلة" } else { "Evidence Completeness" },
+            if ar {
+                "اكتمال الأدلة"
+            } else {
+                "Evidence Completeness"
+            },
             ar_r.evidence_completeness_pct.unwrap_or(0)
         ),
         None => format!(
@@ -531,32 +556,92 @@ pub fn render_html_report(p: &FullReportPayload, lang: &str) -> String {
 </html>"#,
         lang_attr = lang_attr,
         dir = dir,
-        title = if ar { "تقرير المقابلة التقنية" } else { "Technical Interview Report" },
+        title = if ar {
+            "تقرير المقابلة التقنية"
+        } else {
+            "Technical Interview Report"
+        },
         cand = html_esc(&p.candidate_name),
-        print_btn = if ar { "طباعة / حفظ كملف PDF" } else { "Print / Save as PDF" },
-        role_lbl = if ar { "الدور المستهدف" } else { "Target Role" },
+        print_btn = if ar {
+            "طباعة / حفظ كملف PDF"
+        } else {
+            "Print / Save as PDF"
+        },
+        role_lbl = if ar {
+            "الدور المستهدف"
+        } else {
+            "Target Role"
+        },
         role = html_esc(&p.target_role),
-        rec_role_lbl = if ar { "المستوى المقترح بالأدلة" } else { "Recommended Level" },
+        rec_role_lbl = if ar {
+            "المستوى المقترح بالأدلة"
+        } else {
+            "Recommended Level"
+        },
         rec_role = html_esc(&p.scores.recommended_role_level),
-        dec_lbl = if ar { "قرار المحاور" } else { "Final Decision" },
-        dec = html_esc(if p.final_recommendation.is_empty() { "Pending" } else { &p.final_recommendation }),
+        dec_lbl = if ar {
+            "قرار المحاور"
+        } else {
+            "Final Decision"
+        },
+        dec = html_esc(if p.final_recommendation.is_empty() {
+            "Pending"
+        } else {
+            &p.final_recommendation
+        }),
         rat_lbl = if ar { "الحيثيات" } else { "Rationale" },
-        rat = html_esc(if p.final_rationale.is_empty() { "—" } else { &p.final_rationale }),
+        rat = html_esc(if p.final_rationale.is_empty() {
+            "—"
+        } else {
+            &p.final_rationale
+        }),
         readiness_html = readiness_html,
         notice_html = notice_html,
-        tech_lbl = if ar { "المعدل التقني العام" } else { "Technical Overall" },
+        tech_lbl = if ar {
+            "المعدل التقني العام"
+        } else {
+            "Technical Overall"
+        },
         tech = fmt_opt(p.scores.technical_overall),
-        biz_lbl = if ar { "فهم مجال العمل" } else { "Business Domain" },
+        biz_lbl = if ar {
+            "فهم مجال العمل"
+        } else {
+            "Business Domain"
+        },
         biz = fmt_opt(p.scores.business_understanding),
-        sd_lbl = if ar { "تصميم الأنظمة" } else { "System Design" },
+        sd_lbl = if ar {
+            "تصميم الأنظمة"
+        } else {
+            "System Design"
+        },
         sd = fmt_opt(p.scores.system_design),
-        lead_lbl = if ar { "القيادة التقنية" } else { "Leadership" },
+        lead_lbl = if ar {
+            "القيادة التقنية"
+        } else {
+            "Leadership"
+        },
         lead = fmt_opt(p.scores.leadership),
-        comm_lbl = if ar { "التواصل (منفصل)" } else { "Communication (Separate)" },
+        comm_lbl = if ar {
+            "التواصل (منفصل)"
+        } else {
+            "Communication (Separate)"
+        },
         comm = fmt_opt(p.scores.communication_separate),
-        feel_lbl = if ar { "انطباع المحاور (1-10)" } else { "Feeling Score (1-10)" },
-        feel = p.scores.feeling_score.map(|f| format!("{f} / 10")).unwrap_or_else(|| "—".into()),
-        topics_hdr = if ar { "تفصيل المواضيع وسقف المستوى والثقة" } else { "Topic Breakdown, Ceiling & Confidence" },
+        feel_lbl = if ar {
+            "انطباع المحاور (1-10)"
+        } else {
+            "Feeling Score (1-10)"
+        },
+        feel = p
+            .scores
+            .feeling_score
+            .map(|f| format!("{f} / 10"))
+            .unwrap_or_else(|| "—".into()),
+        topics_hdr = if ar {
+            "تفصيل المواضيع وسقف المستوى والثقة"
+        } else {
+            "Topic Breakdown, Ceiling & Confidence"
+        },
         th_topic = if ar { "الموضوع" } else { "Topic" },
         th_cnt = if ar { "الأسئلة" } else { "Answers" },
         th_mean = if ar { "المعدل" } else { "Mean" },
@@ -564,7 +649,11 @@ pub fn render_html_report(p: &FullReportPayload, lang: &str) -> String {
         th_conf = if ar { "الثقة" } else { "Confidence" },
         th_reason = if ar { "السبب" } else { "Reason" },
         topic_rows = topic_rows,
-        log_hdr = if ar { "سجل الأسئلة والأدلة التفصيلي" } else { "Detailed Question & Evidence Log" },
+        log_hdr = if ar {
+            "سجل الأسئلة والأدلة التفصيلي"
+        } else {
+            "Detailed Question & Evidence Log"
+        },
         answer_rows = answer_rows,
     )
 }
@@ -601,7 +690,9 @@ pub fn render_csv_report(p: &FullReportPayload) -> AppResult<String> {
             &a.score.to_string(),
             score_label_en(a.score),
             &a.memorization_flag,
-            &a.practical_rating.map(|v| v.to_string()).unwrap_or_default(),
+            &a.practical_rating
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
             &a.problem_solving_rating
                 .map(|v| v.to_string())
                 .unwrap_or_default(),

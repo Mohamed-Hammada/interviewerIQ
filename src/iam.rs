@@ -35,7 +35,9 @@ pub fn check_login_rate_limit(key: &str) -> AppResult<()> {
 
 pub fn record_login_failure(key: &str) {
     let mut map = login_tracker().lock().unwrap();
-    map.entry(key.to_lowercase()).or_default().push(Instant::now());
+    map.entry(key.to_lowercase())
+        .or_default()
+        .push(Instant::now());
 }
 
 pub fn clear_login_failures(key: &str) {
@@ -64,7 +66,10 @@ pub struct AuthUser {
     pub allowed_companies: Vec<CompanyAccessDto>,
 }
 
-pub fn load_allowed_companies(conn: &Connection, user_id: &str) -> AppResult<Vec<CompanyAccessDto>> {
+pub fn load_allowed_companies(
+    conn: &Connection,
+    user_id: &str,
+) -> AppResult<Vec<CompanyAccessDto>> {
     let mut stmt = conn.prepare(
         "SELECT uca.company_id, c.name, c.plan, uca.role
          FROM user_company_access uca
@@ -233,7 +238,10 @@ pub fn issue_session_token(
 pub fn extract_bearer_token(headers: &HeaderMap, query_token: Option<&str>) -> Option<String> {
     if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
         let trimmed = auth.trim();
-        if let Some(rest) = trimmed.strip_prefix("Bearer ").or_else(|| trimmed.strip_prefix("bearer ")) {
+        if let Some(rest) = trimmed
+            .strip_prefix("Bearer ")
+            .or_else(|| trimmed.strip_prefix("bearer "))
+        {
             let tok = rest.trim();
             if !tok.is_empty() {
                 return Some(tok.to_string());
@@ -255,7 +263,19 @@ pub fn authenticate(
     let token_hash = sha256_hex(&raw_token);
     let now = now_iso();
 
-    let row: Option<(String, String, String, String, String, String, String, i64, Option<String>, String)> = conn
+    type AuthTokenRow = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        i64,
+        Option<String>,
+        String,
+    );
+    let row: Option<AuthTokenRow> = conn
         .query_row(
             "SELECT u.id, u.company_id, c.name, c.plan, u.display_name, u.email, u.role, u.is_active, s.revoked_at, s.expires_at
              FROM auth_session s
@@ -280,17 +300,33 @@ pub fn authenticate(
         )
         .optional()?;
 
-    let (user_id, company_id, company_name, company_plan, name, email, role, is_active, revoked_at, expires_at) =
-        row.ok_or_else(|| AppError::Unauthorized("Invalid or expired session token.".into()))?;
+    let (
+        user_id,
+        company_id,
+        company_name,
+        company_plan,
+        name,
+        email,
+        role,
+        is_active,
+        revoked_at,
+        expires_at,
+    ) = row.ok_or_else(|| AppError::Unauthorized("Invalid or expired session token.".into()))?;
 
     if revoked_at.is_some() {
-        return Err(AppError::Unauthorized("Session has been signed out.".into()));
+        return Err(AppError::Unauthorized(
+            "Session has been signed out.".into(),
+        ));
     }
     if expires_at < now {
-        return Err(AppError::Unauthorized("Session expired. Please sign in again.".into()));
+        return Err(AppError::Unauthorized(
+            "Session expired. Please sign in again.".into(),
+        ));
     }
     if is_active == 0 {
-        return Err(AppError::Forbidden("Account is disabled by your administrator.".into()));
+        return Err(AppError::Forbidden(
+            "Account is disabled by your administrator.".into(),
+        ));
     }
 
     let mut allowed_companies = load_allowed_companies(conn, &user_id)?;
@@ -340,6 +376,7 @@ pub fn authenticate(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn record_audit(
     conn: &Connection,
     company_id: &str,

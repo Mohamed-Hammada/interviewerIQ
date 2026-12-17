@@ -41,25 +41,43 @@ impl Default for ScoringThresholds {
 impl ScoringThresholds {
     pub fn from_map(map: &BTreeMap<String, String>) -> Self {
         let mut d = Self::default();
-        if let Some(v) = map.get("confidence_high_min_answers").and_then(|s| s.parse().ok()) {
+        if let Some(v) = map
+            .get("confidence_high_min_answers")
+            .and_then(|s| s.parse().ok())
+        {
             d.confidence_high_min_answers = v;
         }
-        if let Some(v) = map.get("confidence_high_min_levels").and_then(|s| s.parse().ok()) {
+        if let Some(v) = map
+            .get("confidence_high_min_levels")
+            .and_then(|s| s.parse().ok())
+        {
             d.confidence_high_min_levels = v;
         }
-        if let Some(v) = map.get("confidence_high_max_spread").and_then(|s| s.parse().ok()) {
+        if let Some(v) = map
+            .get("confidence_high_max_spread")
+            .and_then(|s| s.parse().ok())
+        {
             d.confidence_high_max_spread = v;
         }
-        if let Some(v) = map.get("confidence_low_max_answers").and_then(|s| s.parse().ok()) {
+        if let Some(v) = map
+            .get("confidence_low_max_answers")
+            .and_then(|s| s.parse().ok())
+        {
             d.confidence_low_max_answers = v;
         }
-        if let Some(v) = map.get("divergence_high_feeling").and_then(|s| s.parse().ok()) {
+        if let Some(v) = map
+            .get("divergence_high_feeling")
+            .and_then(|s| s.parse().ok())
+        {
             d.divergence_high_feeling = v;
         }
         if let Some(v) = map.get("divergence_low_tech").and_then(|s| s.parse().ok()) {
             d.divergence_low_tech = v;
         }
-        if let Some(v) = map.get("divergence_low_feeling").and_then(|s| s.parse().ok()) {
+        if let Some(v) = map
+            .get("divergence_low_feeling")
+            .and_then(|s| s.parse().ok())
+        {
             d.divergence_low_feeling = v;
         }
         if let Some(v) = map.get("divergence_high_tech").and_then(|s| s.parse().ok()) {
@@ -68,16 +86,25 @@ impl ScoringThresholds {
         if let Some(v) = map.get("role_senior_min_tech").and_then(|s| s.parse().ok()) {
             d.role_senior_min_tech = v;
         }
-        if let Some(v) = map.get("role_senior_min_ceiling").and_then(|s| s.parse().ok()) {
+        if let Some(v) = map
+            .get("role_senior_min_ceiling")
+            .and_then(|s| s.parse().ok())
+        {
             d.role_senior_min_ceiling = v;
         }
         if let Some(v) = map.get("role_lead_min_tech").and_then(|s| s.parse().ok()) {
             d.role_lead_min_tech = v;
         }
-        if let Some(v) = map.get("role_lead_min_leadership").and_then(|s| s.parse().ok()) {
+        if let Some(v) = map
+            .get("role_lead_min_leadership")
+            .and_then(|s| s.parse().ok())
+        {
             d.role_lead_min_leadership = v;
         }
-        if let Some(v) = map.get("role_architect_min_sysdesign").and_then(|s| s.parse().ok()) {
+        if let Some(v) = map
+            .get("role_architect_min_sysdesign")
+            .and_then(|s| s.parse().ok())
+        {
             d.role_architect_min_sysdesign = v;
         }
         d
@@ -292,14 +319,17 @@ pub fn compute_session_scores(
         mean_opt(demonstrated.iter().filter_map(|a| a.communication_rating));
 
     // Combine module scores or topic scores for Business, System Design, Leadership
-    let (business_understanding, business_confidence) = if let Some((bs, bc)) = business_module_score
-    {
-        (Some(round2(bs)), bc)
-    } else if let Some(ts) = topic_summaries.iter().find(|t| t.topic_slug == "business-domain") {
-        (ts.mean_score, ts.confidence.clone())
-    } else {
-        (None, "low".into())
-    };
+    let (business_understanding, business_confidence) =
+        if let Some((bs, bc)) = business_module_score {
+            (Some(round2(bs)), bc)
+        } else if let Some(ts) = topic_summaries
+            .iter()
+            .find(|t| t.topic_slug == "business-domain")
+        {
+            (ts.mean_score, ts.confidence.clone())
+        } else {
+            (None, "low".into())
+        };
 
     let system_design = match (
         sysdesign_module_score,
@@ -340,7 +370,8 @@ pub fn compute_session_scores(
                 "راجع الأدلة المسجلة: انطباع المحاور مرتفع ({feel}/10) بينما الدرجة التقنية ({:.2}/6.0). تأكد أن طلاقة التحدث لا تغطي على فجوات تقنية.",
                 tech
             ));
-        } else if feel <= thresholds.divergence_low_feeling && tech > thresholds.divergence_high_tech
+        } else if feel <= thresholds.divergence_low_feeling
+            && tech > thresholds.divergence_high_tech
         {
             div_en = Some(format!(
                 "Review the evidence: Interviewer Feeling Score is low ({feel}/10) while Technical Score is strong ({:.2}/6.0). Check whether nervousness affected impression despite solid answers.",
@@ -368,15 +399,24 @@ pub fn compute_session_scores(
             ));
             continue;
         }
-        if a.score >= 5 || a.outcome.eq_ignore_ascii_case("EXCEPTIONAL") || a.outcome.eq_ignore_ascii_case("STRONG") {
+        if a.score >= 5
+            || a.outcome.eq_ignore_ascii_case("EXCEPTIONAL")
+            || a.outcome.eq_ignore_ascii_case("STRONG")
+        {
             strong_areas.push(EvidenceItem {
                 question_id: a.question_id.clone(),
                 topic_slug: a.topic_slug.clone(),
                 level: a.level,
                 score: a.score,
                 outcome: a.outcome.clone(),
-                summary_en: format!("Demonstrated strong mastery at L{} ({})", a.level, a.question_en),
-                summary_ar: format!("أظهر فهماً عميقاً عند المستوى L{} ({})", a.level, a.question_ar),
+                summary_en: format!(
+                    "Demonstrated strong mastery at L{} ({})",
+                    a.level, a.question_en
+                ),
+                summary_ar: format!(
+                    "أظهر فهماً عميقاً عند المستوى L{} ({})",
+                    a.level, a.question_ar
+                ),
                 notes: a.notes.clone(),
             });
         }
@@ -404,8 +444,14 @@ pub fn compute_session_scores(
                 level: a.level,
                 score: a.score,
                 outcome: a.outcome.clone(),
-                summary_en: format!("Missed knowledge points [{}] on {}", missed_str, a.question_id),
-                summary_ar: format!("فجوة معرفية في النقاط [{}] في السؤال {}", missed_str, a.question_id),
+                summary_en: format!(
+                    "Missed knowledge points [{}] on {}",
+                    missed_str, a.question_id
+                ),
+                summary_ar: format!(
+                    "فجوة معرفية في النقاط [{}] في السؤال {}",
+                    missed_str, a.question_id
+                ),
                 notes: a.notes.clone(),
             });
         }
@@ -424,8 +470,14 @@ pub fn compute_session_scores(
                 level: a.level,
                 score: a.score,
                 outcome: a.outcome.clone(),
-                summary_en: format!("{} ({}) — {}", twist_note, a.memorization_flag, a.question_en),
-                summary_ar: format!("اشتباه حفظ نظري ({}) — {}", a.memorization_flag, a.question_ar),
+                summary_en: format!(
+                    "{} ({}) — {}",
+                    twist_note, a.memorization_flag, a.question_en
+                ),
+                summary_ar: format!(
+                    "اشتباه حفظ نظري ({}) — {}",
+                    a.memorization_flag, a.question_ar
+                ),
                 notes: a.notes.clone(),
             });
         }
@@ -451,11 +503,8 @@ pub fn compute_session_scores(
     let (align_en, align_ar) =
         check_recommendation_alignment(final_recommendation, technical_overall);
 
-    let assessment_readiness = compute_assessment_readiness(
-        answers,
-        &topic_summaries,
-        &memorized_suspects,
-    );
+    let assessment_readiness =
+        compute_assessment_readiness(answers, &topic_summaries, &memorized_suspects);
 
     SessionScoreReport {
         technical_overall,
@@ -490,10 +539,8 @@ pub fn compute_assessment_readiness(
     topic_summaries: &[TopicScoreSummary],
     memorized_suspects: &[EvidenceItem],
 ) -> AssessmentReadiness {
-    let required_topics: Vec<&TopicScoreSummary> = topic_summaries
-        .iter()
-        .filter(|t| t.weight > 0.0)
-        .collect();
+    let required_topics: Vec<&TopicScoreSummary> =
+        topic_summaries.iter().filter(|t| t.weight > 0.0).collect();
     let required_count = required_topics.len();
     let assessed_topics: Vec<&TopicScoreSummary> = required_topics
         .iter()
@@ -636,7 +683,10 @@ pub fn compute_assessment_readiness(
     }
 
     if !low_conf_topics.is_empty() {
-        let names: Vec<&str> = low_conf_topics.iter().map(|t| t.topic_name_en.as_str()).collect();
+        let names: Vec<&str> = low_conf_topics
+            .iter()
+            .map(|t| t.topic_name_en.as_str())
+            .collect();
         reasons_en.push(format!(
             "Low confidence in {} topic(s): {}.",
             low_conf_topics.len(),

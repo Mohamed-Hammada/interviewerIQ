@@ -78,14 +78,8 @@ pub fn default_starting_level(role: &str, topic_slug: &str) -> i32 {
 }
 
 /// Pure, deterministic adaptive engine with zero I/O and zero randomness.
-pub fn suggest_next(
-    state: &AdaptiveSessionState,
-    bank: &[QuestionSpec],
-) -> AdaptiveRecommendation {
-    let active_bank: Vec<&QuestionSpec> = bank
-        .iter()
-        .filter(|q| q.status != "retired")
-        .collect();
+pub fn suggest_next(state: &AdaptiveSessionState, bank: &[QuestionSpec]) -> AdaptiveRecommendation {
+    let active_bank: Vec<&QuestionSpec> = bank.iter().filter(|q| q.status != "retired").collect();
     let by_id: HashMap<&str, &QuestionSpec> =
         active_bank.iter().map(|q| (q.id.as_str(), *q)).collect();
 
@@ -295,7 +289,9 @@ pub fn suggest_next(
                         for e_id in &prev_q.links.easier {
                             if !asked_ids.contains(e_id.as_str()) {
                                 if let Some(cand) = by_id.get(e_id.as_str()) {
-                                    let practical_bonus = if last.outcome.eq_ignore_ascii_case("MEMORIZED")
+                                    let practical_bonus = if last
+                                        .outcome
+                                        .eq_ignore_ascii_case("MEMORIZED")
                                         && matches!(
                                             cand.question_type.as_str(),
                                             "scenario" | "troubleshooting" | "code-reading"
@@ -371,7 +367,8 @@ pub fn suggest_next(
                     } else {
                         0
                     };
-                    let score = 800 - (level_diff * 40) + (kp_hits.len() as i32 * 35)
+                    let score = 800 - (level_diff * 40)
+                        + (kp_hits.len() as i32 * 35)
                         + type_bonus
                         + memo_bonus;
                     let (r_en, r_ar) = if !kp_hits.is_empty() {
@@ -480,9 +477,7 @@ pub fn suggest_next(
     for nt in next_topics {
         let nt_level = nt.current_level;
         for cand in &active_bank {
-            if asked_ids.contains(cand.id.as_str())
-                || !role_ok(cand)
-                || cand.topic != nt.topic_slug
+            if asked_ids.contains(cand.id.as_str()) || !role_ok(cand) || cand.topic != nt.topic_slug
             {
                 continue;
             }

@@ -166,7 +166,16 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
     }
 
     // 2. Taxonomy Topics & Subtopics (all 14 + optional modules)
-    let taxonomy: Vec<(&str, &str, &str, &str, i32, i32, Vec<(&str, &str, &str)>)> = vec![
+    type TopicSeed<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        i32,
+        i32,
+        Vec<(&'a str, &'a str, &'a str)>,
+    );
+    let taxonomy: Vec<TopicSeed<'_>> = vec![
         (
             "java-core",
             "Java Core & JVM",
@@ -175,11 +184,31 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             1,
             0,
             vec![
-                ("oop", "OOP & Language Fundamentals", "البرمجة الكائنية وأساسيات اللغة"),
-                ("collections", "Collections & HashMap Internals", "هياكل البيانات و HashMap"),
-                ("jvm-gc", "JVM Memory & Garbage Collection", "ذاكرة JVM وإدارة الذاكرة GC"),
-                ("exceptions-modern", "Exceptions, Streams & Modern Java 17/21", "الاستثناءات و Java الحديثة 17/21"),
-                ("concurrency", "Multithreading, JMM & CompletableFuture", "التزامن وتعدد الخيوط JMM"),
+                (
+                    "oop",
+                    "OOP & Language Fundamentals",
+                    "البرمجة الكائنية وأساسيات اللغة",
+                ),
+                (
+                    "collections",
+                    "Collections & HashMap Internals",
+                    "هياكل البيانات و HashMap",
+                ),
+                (
+                    "jvm-gc",
+                    "JVM Memory & Garbage Collection",
+                    "ذاكرة JVM وإدارة الذاكرة GC",
+                ),
+                (
+                    "exceptions-modern",
+                    "Exceptions, Streams & Modern Java 17/21",
+                    "الاستثناءات و Java الحديثة 17/21",
+                ),
+                (
+                    "concurrency",
+                    "Multithreading, JMM & CompletableFuture",
+                    "التزامن وتعدد الخيوط JMM",
+                ),
             ],
         ),
         (
@@ -190,8 +219,16 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             2,
             0,
             vec![
-                ("solid-patterns", "SOLID, DRY/KISS & Design Patterns", "مبادئ SOLID وأنماط التصميم"),
-                ("architecture-ddd", "Clean Architecture, DDD & Testing", "المعمارية النظيفة و DDD والاختبارات"),
+                (
+                    "solid-patterns",
+                    "SOLID, DRY/KISS & Design Patterns",
+                    "مبادئ SOLID وأنماط التصميم",
+                ),
+                (
+                    "architecture-ddd",
+                    "Clean Architecture, DDD & Testing",
+                    "المعمارية النظيفة و DDD والاختبارات",
+                ),
             ],
         ),
         (
@@ -202,10 +239,26 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             3,
             0,
             vec![
-                ("ioc-boot", "Spring Core, IoC, Lifecycle & Auto-Config", "حاوية IoC ودورة حياة الـ Beans"),
-                ("transactions-aop", "Transactions, Proxies & AOP", "المعاملات Transactions و AOP"),
-                ("jpa-hibernate", "Spring Data JPA, N+1 & Caching", "Spring Data JPA ومشكلة N+1"),
-                ("web-security-test", "REST Controllers, Security & Testing", "واجهات REST والأمان والاختبارات"),
+                (
+                    "ioc-boot",
+                    "Spring Core, IoC, Lifecycle & Auto-Config",
+                    "حاوية IoC ودورة حياة الـ Beans",
+                ),
+                (
+                    "transactions-aop",
+                    "Transactions, Proxies & AOP",
+                    "المعاملات Transactions و AOP",
+                ),
+                (
+                    "jpa-hibernate",
+                    "Spring Data JPA, N+1 & Caching",
+                    "Spring Data JPA ومشكلة N+1",
+                ),
+                (
+                    "web-security-test",
+                    "REST Controllers, Security & Testing",
+                    "واجهات REST والأمان والاختبارات",
+                ),
             ],
         ),
         (
@@ -216,8 +269,16 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             4,
             0,
             vec![
-                ("rest-api", "REST Design, Evolution & Idempotency", "تصميم REST والتوافقية و Idempotency"),
-                ("resilience-saga", "Circuit Breaker, Timeouts, Saga & Outbox", "المرونة و Saga و Transactional Outbox"),
+                (
+                    "rest-api",
+                    "REST Design, Evolution & Idempotency",
+                    "تصميم REST والتوافقية و Idempotency",
+                ),
+                (
+                    "resilience-saga",
+                    "Circuit Breaker, Timeouts, Saga & Outbox",
+                    "المرونة و Saga و Transactional Outbox",
+                ),
             ],
         ),
         (
@@ -228,8 +289,16 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             5,
             0,
             vec![
-                ("kafka", "Apache Kafka Partitions, Offsets & Lag", "أقسام Kafka والمستهلكين والتأخير"),
-                ("rabbitmq-brokers", "RabbitMQ Exchanges, Ack/DLX & Broker Choice", "RabbitMQ والمقارنة بين الوسطاء"),
+                (
+                    "kafka",
+                    "Apache Kafka Partitions, Offsets & Lag",
+                    "أقسام Kafka والمستهلكين والتأخير",
+                ),
+                (
+                    "rabbitmq-brokers",
+                    "RabbitMQ Exchanges, Ack/DLX & Broker Choice",
+                    "RabbitMQ والمقارنة بين الوسطاء",
+                ),
             ],
         ),
         (
@@ -240,9 +309,21 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             6,
             0,
             vec![
-                ("sql-indexing", "Query Optimization, Indexes & Execution Plans", "تحسين الاستعلامات والفهارس"),
-                ("transactions-locks", "Isolation Levels, Locking, Deadlocks & Pooling", "مستويات العزل والأقفال و Connection Pool"),
-                ("scaling-redis", "Replication, Sharding & Redis Caching Strategies", "التوسع واستراتيجيات Redis"),
+                (
+                    "sql-indexing",
+                    "Query Optimization, Indexes & Execution Plans",
+                    "تحسين الاستعلامات والفهارس",
+                ),
+                (
+                    "transactions-locks",
+                    "Isolation Levels, Locking, Deadlocks & Pooling",
+                    "مستويات العزل والأقفال و Connection Pool",
+                ),
+                (
+                    "scaling-redis",
+                    "Replication, Sharding & Redis Caching Strategies",
+                    "التوسع واستراتيجيات Redis",
+                ),
             ],
         ),
         (
@@ -252,9 +333,11 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             "core",
             7,
             0,
-            vec![
-                ("tcp-http-tls", "TCP/UDP, HTTP/2, DNS, TLS & Load Balancing", "بروتوكولات TCP/HTTP و TLS وموازنة الحمل"),
-            ],
+            vec![(
+                "tcp-http-tls",
+                "TCP/UDP, HTTP/2, DNS, TLS & Load Balancing",
+                "بروتوكولات TCP/HTTP و TLS وموازنة الحمل",
+            )],
         ),
         (
             "docker-kubernetes",
@@ -263,9 +346,11 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             "core",
             8,
             0,
-            vec![
-                ("containers-k8s", "Container Builds, Pods, Probes & OOM/CrashLoop", "بناء الحاويات وفحوصات الصحة والأعطال"),
-            ],
+            vec![(
+                "containers-k8s",
+                "Container Builds, Pods, Probes & OOM/CrashLoop",
+                "بناء الحاويات وفحوصات الصحة والأعطال",
+            )],
         ),
         (
             "aws",
@@ -275,8 +360,16 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             9,
             0,
             vec![
-                ("compute-iam-vpc", "IAM, VPC, EC2, ECS/EKS & RDS/S3", "الهوية والشبكات والحوسبة والتخزين"),
-                ("sqs-sns-cloudwatch", "SQS, SNS Fan-out, Secrets & CloudWatch", "طوابير SQS و SNS والمراقبة"),
+                (
+                    "compute-iam-vpc",
+                    "IAM, VPC, EC2, ECS/EKS & RDS/S3",
+                    "الهوية والشبكات والحوسبة والتخزين",
+                ),
+                (
+                    "sqs-sns-cloudwatch",
+                    "SQS, SNS Fan-out, Secrets & CloudWatch",
+                    "طوابير SQS و SNS والمراقبة",
+                ),
             ],
         ),
         (
@@ -286,9 +379,11 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             "cloud",
             10,
             0,
-            vec![
-                ("metrics-logs-traces", "Prometheus, Grafana, Loki, Tracing & SLOs", "المقاييس والسجلات والتتبع الموزع"),
-            ],
+            vec![(
+                "metrics-logs-traces",
+                "Prometheus, Grafana, Loki, Tracing & SLOs",
+                "المقاييس والسجلات والتتبع الموزع",
+            )],
         ),
         (
             "iam",
@@ -297,9 +392,11 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             "security",
             11,
             0,
-            vec![
-                ("oauth-oidc-jwt", "OAuth 2.0, OIDC, JWT & Keycloak Flows", "بروتوكولات OAuth2 و JWT و Keycloak"),
-            ],
+            vec![(
+                "oauth-oidc-jwt",
+                "OAuth 2.0, OIDC, JWT & Keycloak Flows",
+                "بروتوكولات OAuth2 و JWT و Keycloak",
+            )],
         ),
         (
             "system-design",
@@ -308,9 +405,11 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             "architecture",
             12,
             0,
-            vec![
-                ("scalability-payments", "High Availability, Scaling, Rate Limiting & Ledgers", "التوافرية العالية والأنظمة المالية"),
-            ],
+            vec![(
+                "scalability-payments",
+                "High Availability, Scaling, Rate Limiting & Ledgers",
+                "التوافرية العالية والأنظمة المالية",
+            )],
         ),
         (
             "leadership",
@@ -320,8 +419,16 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             13,
             0,
             vec![
-                ("mentoring-delivery", "Code Review, Tech Debt, Mentoring & Conflict", "مراجعة الكود والديون التقنية والتوجيه"),
-                ("incident-sim", "Staged Production Incident Simulations", "محاكاة حوادث الإنتاج المتدرجة"),
+                (
+                    "mentoring-delivery",
+                    "Code Review, Tech Debt, Mentoring & Conflict",
+                    "مراجعة الكود والديون التقنية والتوجيه",
+                ),
+                (
+                    "incident-sim",
+                    "Staged Production Incident Simulations",
+                    "محاكاة حوادث الإنتاج المتدرجة",
+                ),
             ],
         ),
         (
@@ -331,9 +438,11 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             "domain",
             14,
             0,
-            vec![
-                ("project-ownership", "End-to-End Flows, Consistency & Payments Domain", "تدفقات الأعمال والتكاملات والمدفوعات"),
-            ],
+            vec![(
+                "project-ownership",
+                "End-to-End Flows, Consistency & Payments Domain",
+                "تدفقات الأعمال والتكاملات والمدفوعات",
+            )],
         ),
         (
             "optional-extras",
@@ -342,9 +451,11 @@ fn seed_defaults(conn: &Connection) -> AppResult<()> {
             "optional",
             15,
             1,
-            vec![
-                ("devops-sec", "Git Workflows, Linux Diagnostics & OWASP Top 10", "أوامر Linux وتشخيص الأعطال وأمن API"),
-            ],
+            vec![(
+                "devops-sec",
+                "Git Workflows, Linux Diagnostics & OWASP Top 10",
+                "أوامر Linux وتشخيص الأعطال وأمن API",
+            )],
         ),
     ];
 
@@ -613,12 +724,48 @@ fn seed_domain_templates(conn: &Connection) -> AppResult<()> {
     let pay_ext_json = serde_json::to_string(&payment_extensions)?;
 
     let domains = vec![
-        ("payments", "Payments & FinTech", "المدفوعات والتقنية المالية (FinTech)", "Payment Transaction", &pay_ext_json[..]),
-        ("generic", "Generic Software Project", "مشروع برمجي عام", "Core Record", "[]"),
-        ("ecommerce", "E-Commerce & Order Fulfillment", "التجارة الإلكترونية وإدارة الطلبات", "Customer Order", "[]"),
-        ("healthcare", "Healthcare & Clinical Systems", "الأنظمة الصحية والطبية", "Patient Appointment / Claim", "[]"),
-        ("telecom", "Telecom & Provisioning", "الاتصالات وتفعيل الخدمات", "Subscriber Provisioning Order", "[]"),
-        ("logistics", "Logistics & Supply Chain", "اللوجستيات وسلاسل الإمداد", "Shipment", "[]"),
+        (
+            "payments",
+            "Payments & FinTech",
+            "المدفوعات والتقنية المالية (FinTech)",
+            "Payment Transaction",
+            &pay_ext_json[..],
+        ),
+        (
+            "generic",
+            "Generic Software Project",
+            "مشروع برمجي عام",
+            "Core Record",
+            "[]",
+        ),
+        (
+            "ecommerce",
+            "E-Commerce & Order Fulfillment",
+            "التجارة الإلكترونية وإدارة الطلبات",
+            "Customer Order",
+            "[]",
+        ),
+        (
+            "healthcare",
+            "Healthcare & Clinical Systems",
+            "الأنظمة الصحية والطبية",
+            "Patient Appointment / Claim",
+            "[]",
+        ),
+        (
+            "telecom",
+            "Telecom & Provisioning",
+            "الاتصالات وتفعيل الخدمات",
+            "Subscriber Provisioning Order",
+            "[]",
+        ),
+        (
+            "logistics",
+            "Logistics & Supply Chain",
+            "اللوجستيات وسلاسل الإمداد",
+            "Shipment",
+            "[]",
+        ),
     ];
 
     for (slug, en, ar, entity, ext) in domains {
@@ -626,7 +773,15 @@ fn seed_domain_templates(conn: &Connection) -> AppResult<()> {
             "INSERT OR IGNORE INTO domain_template
              (id, slug, name_en, name_ar, default_main_entity, stages_json, extension_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![format!("dom-{slug}"), slug, en, ar, entity, stages_json, ext],
+            params![
+                format!("dom-{slug}"),
+                slug,
+                en,
+                ar,
+                entity,
+                stages_json,
+                ext
+            ],
         )?;
     }
 

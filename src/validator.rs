@@ -23,24 +23,16 @@ const VALID_TYPES: &[&str] = &[
     "design",
 ];
 
-const FORBIDDEN_L2_PREFIXES_EN: &[&str] = &[
-    "what is ",
-    "what are ",
-    "define ",
-    "list ",
-    "name the ",
-];
+const FORBIDDEN_L2_PREFIXES_EN: &[&str] =
+    &["what is ", "what are ", "define ", "list ", "name the "];
 
-const FORBIDDEN_L2_PREFIXES_AR: &[&str] = &[
-    "ما هو ",
-    "ما هي ",
-    "عرف ",
-    "عرّف ",
-    "عدد ",
-    "اذكر أنواع ",
-];
+const FORBIDDEN_L2_PREFIXES_AR: &[&str] =
+    &["ما هو ", "ما هي ", "عرف ", "عرّف ", "عدد ", "اذكر أنواع "];
 
-pub fn validate_bank(questions: &[QuestionSpec], check_external_ids: Option<&HashSet<String>>) -> ValidationReport {
+pub fn validate_bank(
+    questions: &[QuestionSpec],
+    check_external_ids: Option<&HashSet<String>>,
+) -> ValidationReport {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     let mut seen_ids = HashSet::new();
@@ -59,7 +51,10 @@ pub fn validate_bank(questions: &[QuestionSpec], check_external_ids: Option<&Has
         }
         let qtype = q.question_type.to_lowercase();
         if !VALID_TYPES.contains(&qtype.as_str()) {
-            errors.push(format!("[{id}] Invalid question type '{}'", q.question_type));
+            errors.push(format!(
+                "[{id}] Invalid question type '{}'",
+                q.question_type
+            ));
         }
         if q.topic.trim().is_empty() || q.subtopic.trim().is_empty() {
             errors.push(format!("[{id}] Topic and subtopic are mandatory"));
@@ -76,7 +71,9 @@ pub fn validate_bank(questions: &[QuestionSpec], check_external_ids: Option<&Has
 
         // Arabic script check
         if !ar_q.is_empty() && !ar_q.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)) {
-            errors.push(format!("[{id}] Arabic question text contains no Arabic characters"));
+            errors.push(format!(
+                "[{id}] Arabic question text contains no Arabic characters"
+            ));
         }
 
         if q.knowledge_points.is_empty() {
@@ -154,7 +151,10 @@ pub fn validate_bank(questions: &[QuestionSpec], check_external_ids: Option<&Has
         }
         for target in &q.links.alternative {
             if !all_known_ids.contains(target) {
-                errors.push(format!("[{}] Broken alternative link to '{}'", q.id, target));
+                errors.push(format!(
+                    "[{}] Broken alternative link to '{}'",
+                    q.id, target
+                ));
             }
         }
         for f in &q.links.followups {
@@ -167,10 +167,10 @@ pub fn validate_bank(questions: &[QuestionSpec], check_external_ids: Option<&Has
     // Cycle detection on `harder` chains using 3-color DFS
     let mut color: HashMap<String, u8> = HashMap::new(); // 0=unvisited, 1=visiting, 2=visited
     for id in seen_ids.iter() {
-        if color.get(id).copied().unwrap_or(0) == 0
-            && has_cycle_dfs(id, &harder_adj, &mut color)
-        {
-            errors.push(format!("[{id}] Cycle detected in harder question link chain"));
+        if color.get(id).copied().unwrap_or(0) == 0 && has_cycle_dfs(id, &harder_adj, &mut color) {
+            errors.push(format!(
+                "[{id}] Cycle detected in harder question link chain"
+            ));
         }
     }
 
@@ -230,11 +230,7 @@ fn has_cycle_dfs(
         for next in neighbors {
             match color.get(next).copied().unwrap_or(0) {
                 1 => return true,
-                0 => {
-                    if has_cycle_dfs(next, adj, color) {
-                        return true;
-                    }
-                }
+                0 if has_cycle_dfs(next, adj, color) => return true,
                 _ => {}
             }
         }
@@ -271,8 +267,8 @@ pub fn detect_duplicates(questions: &[QuestionSpec], threshold: f64) -> Vec<(Str
 
 fn tokenize(s: &str) -> HashSet<String> {
     const STOP: &[&str] = &[
-        "the", "and", "for", "that", "with", "this", "from", "your", "have", "what", "how",
-        "why", "when", "would", "you", "are", "into", "inside", "does", "can",
+        "the", "and", "for", "that", "with", "this", "from", "your", "have", "what", "how", "why",
+        "when", "would", "you", "are", "into", "inside", "does", "can",
     ];
     s.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())

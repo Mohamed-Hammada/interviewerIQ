@@ -53,7 +53,7 @@ fn hex_encode_bytes(bytes: &[u8]) -> String {
 }
 
 fn hex_decode_bytes(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len())
@@ -93,7 +93,9 @@ pub fn decrypt_secret(stored: &str) -> AppResult<String> {
     };
     let parts: Vec<&str> = rest.split(':').collect();
     if parts.len() != 2 {
-        return Err(AppError::Validation("Corrupted encrypted secret format".into()));
+        return Err(AppError::Validation(
+            "Corrupted encrypted secret format".into(),
+        ));
     }
     let nonce_bytes = hex_decode_bytes(parts[0])
         .filter(|b| b.len() == 12)
@@ -105,8 +107,11 @@ pub fn decrypt_secret(stored: &str) -> AppResult<String> {
         .map_err(|e| AppError::Validation(format!("Cipher init failed: {e}")))?;
     let pt = cipher
         .decrypt(Nonce::from_slice(&nonce_bytes), ct_bytes.as_ref())
-        .map_err(|_| AppError::Validation("Failed to decrypt API key with current master key".into()))?;
-    String::from_utf8(pt).map_err(|_| AppError::Validation("Decrypted secret is not valid UTF-8".into()))
+        .map_err(|_| {
+            AppError::Validation("Failed to decrypt API key with current master key".into())
+        })?;
+    String::from_utf8(pt)
+        .map_err(|_| AppError::Validation("Decrypted secret is not valid UTF-8".into()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,7 +138,8 @@ fn default_timeout() -> u64 {
 impl Default for AiProviderConfig {
     fn default() -> Self {
         Self {
-            provider: std::env::var("INTERVIEWIQ_AI_PROVIDER").unwrap_or_else(|_| "disabled".into()),
+            provider: std::env::var("INTERVIEWIQ_AI_PROVIDER")
+                .unwrap_or_else(|_| "disabled".into()),
             base_url: std::env::var("INTERVIEWIQ_AI_BASE_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:11434".into()),
             model: std::env::var("INTERVIEWIQ_AI_MODEL").unwrap_or_else(|_| "llama3.1".into()),
@@ -152,7 +158,11 @@ impl AiProviderConfig {
     pub fn masked_for_ui(&self) -> Value {
         let key_set = !self.api_key.trim().is_empty();
         let masked_key = if self.api_key.len() > 8 {
-            format!("{}...{}", &self.api_key[..4], &self.api_key[self.api_key.len() - 4..])
+            format!(
+                "{}...{}",
+                &self.api_key[..4],
+                &self.api_key[self.api_key.len() - 4..]
+            )
         } else if key_set {
             "••••••••".to_string()
         } else {
@@ -177,7 +187,16 @@ pub fn load_company_ai_config(conn: &Connection, company_id: &str) -> AppResult<
             "SELECT provider, base_url, model, api_key, temperature, timeout_sec
              FROM company_ai_config WHERE company_id = ?1",
             params![company_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()?;
 
@@ -203,7 +222,10 @@ pub fn save_company_ai_config(
     updated_at: &str,
 ) -> AppResult<()> {
     let provider = cfg.provider.trim().to_lowercase();
-    if !matches!(provider.as_str(), "disabled" | "ollama" | "openai" | "gemini") {
+    if !matches!(
+        provider.as_str(),
+        "disabled" | "ollama" | "openai" | "gemini"
+    ) {
         return Err(AppError::Validation(
             "AI provider must be disabled, ollama, openai, or gemini".into(),
         ));
@@ -313,19 +335,19 @@ pub async fn invoke_json_completion(
             if !cfg.api_key.trim().is_empty() {
                 req = req.bearer_auth(cfg.api_key.trim());
             }
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| AppError::Validation(format!("OpenAI-compatible request failed ({url}): {e}")))?;
+            let resp = req.send().await.map_err(|e| {
+                AppError::Validation(format!("OpenAI-compatible request failed ({url}): {e}"))
+            })?;
             if !resp.status().is_success() {
                 let st = resp.status();
                 let txt = resp.text().await.unwrap_or_default();
-                return Err(AppError::Validation(format!("AI endpoint returned {st}: {txt}")));
+                return Err(AppError::Validation(format!(
+                    "AI endpoint returned {st}: {txt}"
+                )));
             }
-            let body: Value = resp
-                .json()
-                .await
-                .map_err(|e| AppError::Validation(format!("Invalid OpenAI-compatible JSON: {e}")))?;
+            let body: Value = resp.json().await.map_err(|e| {
+                AppError::Validation(format!("Invalid OpenAI-compatible JSON: {e}"))
+            })?;
             body["choices"][0]["message"]["content"]
                 .as_str()
                 .unwrap_or("{}")

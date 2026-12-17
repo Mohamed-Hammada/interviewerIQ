@@ -4,8 +4,8 @@
 
 InterviewIQ is a **bilingual (Arabic RTL & English LTR)** technical hiring intelligence platform designed for **Software & FinTech Engineering Teams** to evaluate Java Backend Developers, Senior Engineers, Technical Leads, and Software Architects — measuring genuine causal understanding, problem-solving, and production ownership.
 
-- **Deployment Model**: **Hybrid** — runs 100% **Local-First / Offline** (`Rust + axum + bundled SQLite WAL`, zero CDN dependencies) and scales into a **Multi-Tenant SaaS Team & Enterprise Platform** with IAM, RBAC, multi-company workspaces, and security audit trails.
-- **Frontend**: Executive Dark/Light HTML5 + CSS3 Logical Properties + Vanilla ES6 SPA (instant RTL/LTR mirroring + isolated leak-free Candidate Window).
+- **Deployment Model**: **Interviewer-Led Modular Monolith** (`Rust + axum + bundled SQLite WAL`, zero CDN dependencies) supporting both **Local-First / Offline** use and single-node **Multi-Tenant Team** workspaces with IAM, RBAC, multi-company memberships, and security audit trails. *(Note: Current persistence is SQLite WAL; horizontal multi-node PostgreSQL SaaS scaling is a future phase documented in [`ARCHITECTURE.md`](ARCHITECTURE.md).)*
+- **Frontend**: Executive Dark/Light HTML5 + CSS3 Logical Properties + Vanilla ES6 SPA (instant Arabic RTL / English LTR mirroring + isolated leak-free Candidate Window).
 
 ---
 
@@ -34,13 +34,16 @@ Then open **`http://127.0.0.1:8080`** in your browser.
 - **Interviewer**: `interviewer@acme.dev` / `Interviewer123!`
 - **Hiring Manager (Viewer)**: `viewer@acme.dev` / `Viewer123!`
 
-- **SQLite Database**: `data/interview.db` (`PRAGMA foreign_keys = ON`, `WAL` mode, migrations `V1`–`V7` applied automatically).
+- **SQLite Database**: `data/interview.db` (`PRAGMA foreign_keys = ON`, `WAL` mode, additive migrations `V1`–`V9` applied automatically).
 - **Production / Remote Deployment Env Vars**:
   - `HOST=0.0.0.0` (defaults to `127.0.0.1`; non-loopback hosts automatically disable demo credentials unless `ALLOW_DEMO_IN_REMOTE=true`)
   - `INTERVIEWIQ_MASTER_KEY` (AES-256-GCM master key for encrypting stored AI API keys at rest)
   - `INTERVIEWIQ_CORS_ORIGINS` (comma-separated allowed origins; defaults to loopback `http://127.0.0.1:8080,http://localhost:8080`)
   - `DISABLE_DEMO_SEED=true` (disables demo account creation)
-- **Startup Backups**: Automatically copies `data/interview.db` to `backups/interview-YYYYMMDD-HHMMSS.db` on startup and retains the last **7** backups.
+- **Backup, Restore & Data Retention**:
+  - **Automatic Startup Backups**: Copies `data/interview.db` to `backups/interview-YYYYMMDD-HHMMSS.db` on startup and retains the last **7** snapshots.
+  - **Restore Procedure**: Stop the `interview-iq` process, remove `data/interview.db-wal` and `data/interview.db-shm` if present, copy the desired `backups/interview-*.db` snapshot over `data/interview.db`, and restart `interview-iq`.
+  - **Data Retention & Privacy**: All candidate records, interview notes, and AI configs reside locally under `DATA_DIR` (`data/` and `backups/`). Deleting a candidate (`DELETE /api/candidates/:id`) cascades across their sessions and evaluations; audit logs (`audit_log`) retain operational actor/action records for accountability. Exports use authenticated Bearer downloads (never query-string tokens in UI links) and prepend a UTF-8 BOM on CSV/Markdown so Arabic text opens cleanly in Excel and Windows editors.
 - **Custom Port / Data Folder**:
   ```powershell
   $env:PORT="8090"; $env:DATA_DIR="D:\custom-data"; cargo run

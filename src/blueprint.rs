@@ -66,7 +66,20 @@ const RULES: &[Rule] = &[
         requirement: "Java Core & Concurrency (JVM / Java 17-21)",
         assessment_focus: "JVM Memory Model, GC tuning, Concurrency, Virtual Threads, Locks",
         topic_slug: Some("java-core"),
-        keywords: &["java", "jvm", "concurrency", "multithread", "thread", "gc", "garbage collection", "jmm", "virtual thread", "java 17", "java 21", "java 11"],
+        keywords: &[
+            "java",
+            "jvm",
+            "concurrency",
+            "multithread",
+            "thread",
+            "gc",
+            "garbage collection",
+            "jmm",
+            "virtual thread",
+            "java 17",
+            "java 21",
+            "java 11",
+        ],
         base_level: 3,
         weight: 2.0,
     },
@@ -74,7 +87,17 @@ const RULES: &[Rule] = &[
         requirement: "Spring Boot & Enterprise Transactions",
         assessment_focus: "IoC/AOP proxies, @Transactional propagation, Spring Security, REST APIs",
         topic_slug: Some("spring"),
-        keywords: &["spring", "spring boot", "spring cloud", "hibernate", "jpa", "transactional", "ioc", "aop", "bean"],
+        keywords: &[
+            "spring",
+            "spring boot",
+            "spring cloud",
+            "hibernate",
+            "jpa",
+            "transactional",
+            "ioc",
+            "aop",
+            "bean",
+        ],
         base_level: 3,
         weight: 2.0,
     },
@@ -82,15 +105,40 @@ const RULES: &[Rule] = &[
         requirement: "Databases, SQL & Caching",
         assessment_focus: "Isolation levels, Locking, Indexing, Query plans, Redis caching",
         topic_slug: Some("databases"),
-        keywords: &["sql", "postgres", "postgresql", "mysql", "oracle", "database", "redis", "cache", "caching", "index", "acid", "isolation", "deadlock"],
+        keywords: &[
+            "sql",
+            "postgres",
+            "postgresql",
+            "mysql",
+            "oracle",
+            "database",
+            "redis",
+            "cache",
+            "caching",
+            "index",
+            "acid",
+            "isolation",
+            "deadlock",
+        ],
         base_level: 3,
         weight: 1.8,
     },
     Rule {
         requirement: "Microservices & Distributed Resilience",
-        assessment_focus: "Idempotency, Outbox pattern, Sagas, Circuit Breakers, Distributed failures",
+        assessment_focus:
+            "Idempotency, Outbox pattern, Sagas, Circuit Breakers, Distributed failures",
         topic_slug: Some("microservices"),
-        keywords: &["microservice", "distributed", "saga", "outbox", "idempoten", "resilience", "circuit breaker", "eventual consistency", "api gateway"],
+        keywords: &[
+            "microservice",
+            "distributed",
+            "saga",
+            "outbox",
+            "idempoten",
+            "resilience",
+            "circuit breaker",
+            "eventual consistency",
+            "api gateway",
+        ],
         base_level: 3,
         weight: 1.8,
     },
@@ -98,23 +146,60 @@ const RULES: &[Rule] = &[
         requirement: "Event-Driven Messaging (Kafka / RabbitMQ)",
         assessment_focus: "Delivery semantics, Partition ordering, Consumer groups, DLQ & replay",
         topic_slug: Some("messaging"),
-        keywords: &["kafka", "rabbitmq", "messaging", "event-driven", "event driven", "broker", "pub/sub", "queue", "dlq", "stream"],
+        keywords: &[
+            "kafka",
+            "rabbitmq",
+            "messaging",
+            "event-driven",
+            "event driven",
+            "broker",
+            "pub/sub",
+            "queue",
+            "dlq",
+            "stream",
+        ],
         base_level: 3,
         weight: 1.6,
     },
     Rule {
         requirement: "Banking, Payments & FinTech Domain",
-        assessment_focus: "Double-entry ledger, Settlement, Reconciliation, Double-spend prevention",
+        assessment_focus:
+            "Double-entry ledger, Settlement, Reconciliation, Double-spend prevention",
         topic_slug: Some("business-domain"),
-        keywords: &["payment", "fintech", "banking", "ledger", "wallet", "settlement", "reconciliation", "aml", "kyc", "pci", "checkout", "billing"],
+        keywords: &[
+            "payment",
+            "fintech",
+            "banking",
+            "ledger",
+            "wallet",
+            "settlement",
+            "reconciliation",
+            "aml",
+            "kyc",
+            "pci",
+            "checkout",
+            "billing",
+        ],
         base_level: 3,
         weight: 1.7,
     },
     Rule {
         requirement: "System Design & Production Architecture",
-        assessment_focus: "Capacity estimation, High availability, Bottlenecks, Production incidents",
+        assessment_focus:
+            "Capacity estimation, High availability, Bottlenecks, Production incidents",
         topic_slug: Some("system-design"),
-        keywords: &["system design", "architect", "scalab", "high availability", "ha ", "latency", "throughput", "incident", "sre", "observability"],
+        keywords: &[
+            "system design",
+            "architect",
+            "scalab",
+            "high availability",
+            "ha ",
+            "latency",
+            "throughput",
+            "incident",
+            "sre",
+            "observability",
+        ],
         base_level: 4,
         weight: 1.8,
     },
@@ -122,32 +207,76 @@ const RULES: &[Rule] = &[
         requirement: "Security & Authentication (OAuth2 / OIDC / JWT)",
         assessment_focus: "AuthN/AuthZ, Token security, OWASP, Encryption, Multi-tenant isolation",
         topic_slug: Some("security"),
-        keywords: &["security", "oauth", "oidc", "jwt", "saml", "rbac", "iam", "encryption", "owasp", "zero trust"],
+        keywords: &[
+            "security",
+            "oauth",
+            "oidc",
+            "jwt",
+            "saml",
+            "rbac",
+            "iam",
+            "encryption",
+            "owasp",
+            "zero trust",
+        ],
         base_level: 3,
         weight: 1.5,
     },
     Rule {
         requirement: "Testing & Engineering Quality",
-        assessment_focus: "Integration tests, Testcontainers, Contract testing, Flaky test prevention",
+        assessment_focus:
+            "Integration tests, Testcontainers, Contract testing, Flaky test prevention",
         topic_slug: Some("testing"),
-        keywords: &["junit", "testing", "testcontainers", "tdd", "integration test", "contract test", "mockito", "qa"],
+        keywords: &[
+            "junit",
+            "testing",
+            "testcontainers",
+            "tdd",
+            "integration test",
+            "contract test",
+            "mockito",
+            "qa",
+        ],
         base_level: 2,
         weight: 1.2,
     },
     Rule {
         requirement: "Technical Leadership & Ownership",
-        assessment_focus: "Production ownership, Mentoring, Trade-off communication, Conflict resolution",
+        assessment_focus:
+            "Production ownership, Mentoring, Trade-off communication, Conflict resolution",
         topic_slug: Some("leadership"),
-        keywords: &["leadership", "mentor", "tech lead", "staff", "principal", "ownership", "stakeholder", "cross-functional", "team lead"],
+        keywords: &[
+            "leadership",
+            "mentor",
+            "tech lead",
+            "staff",
+            "principal",
+            "ownership",
+            "stakeholder",
+            "cross-functional",
+            "team lead",
+        ],
         base_level: 4,
         weight: 1.5,
     },
     // External / Gap-detector skills (often requested in JDs, flagged honestly if not in bank)
     Rule {
         requirement: "Kubernetes, Docker & Cloud Infrastructure",
-        assessment_focus: "Container orchestration, Helm, Autoscaling, AWS/GCP/Azure IAM & networking",
+        assessment_focus:
+            "Container orchestration, Helm, Autoscaling, AWS/GCP/Azure IAM & networking",
         topic_slug: Some("cloud-devops"),
-        keywords: &["kubernetes", "k8s", "docker", "terraform", "aws", "gcp", "azure", "ci/cd", "helm", "devops"],
+        keywords: &[
+            "kubernetes",
+            "k8s",
+            "docker",
+            "terraform",
+            "aws",
+            "gcp",
+            "azure",
+            "ci/cd",
+            "helm",
+            "devops",
+        ],
         base_level: 3,
         weight: 1.3,
     },
@@ -155,7 +284,15 @@ const RULES: &[Rule] = &[
         requirement: "Frontend Web (React / TypeScript / Angular)",
         assessment_focus: "SPA state management, TypeScript architecture, Browser performance",
         topic_slug: None,
-        keywords: &["react", "angular", "vue", "typescript", "frontend", "next.js", "css"],
+        keywords: &[
+            "react",
+            "angular",
+            "vue",
+            "typescript",
+            "frontend",
+            "next.js",
+            "css",
+        ],
         base_level: 3,
         weight: 1.0,
     },
@@ -178,11 +315,21 @@ pub fn detect_role_from_jd(jd_lower: &str, requested_role: Option<&str>) -> Stri
     }
     if jd_lower.contains("principal") || jd_lower.contains("architect") {
         "architect".into()
-    } else if jd_lower.contains("tech lead") || jd_lower.contains("team lead") || jd_lower.contains("staff") {
+    } else if jd_lower.contains("tech lead")
+        || jd_lower.contains("team lead")
+        || jd_lower.contains("staff")
+    {
         "lead".into()
-    } else if jd_lower.contains("senior") || jd_lower.contains("5+ years") || jd_lower.contains("6+ years") || jd_lower.contains("7+ years") {
+    } else if jd_lower.contains("senior")
+        || jd_lower.contains("5+ years")
+        || jd_lower.contains("6+ years")
+        || jd_lower.contains("7+ years")
+    {
         "senior".into()
-    } else if jd_lower.contains("junior") || jd_lower.contains("entry") || jd_lower.contains("graduate") {
+    } else if jd_lower.contains("junior")
+        || jd_lower.contains("entry")
+        || jd_lower.contains("graduate")
+    {
         "junior".into()
     } else {
         "backend".into()
@@ -350,7 +497,6 @@ pub fn analyze_job_description(
     }
 }
 
-
 pub const JD_BLUEPRINT_PROMPT_VERSION: &str = "jd-blueprint-v2";
 
 /// Strictly normalizes & validates AI-extracted JD competencies against the active Question Bank.
@@ -379,7 +525,12 @@ pub fn normalize_and_merge_ai_blueprint(
         .get("estimated_seniority")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_lowercase())
-        .filter(|s| matches!(s.as_str(), "junior" | "backend" | "senior" | "lead" | "architect"));
+        .filter(|s| {
+            matches!(
+                s.as_str(),
+                "junior" | "backend" | "senior" | "lead" | "architect"
+            )
+        });
 
     let detected_role = match requested_role.map(|s| s.trim().to_lowercase()) {
         Some(r) if !r.is_empty() && r != "auto" => r,

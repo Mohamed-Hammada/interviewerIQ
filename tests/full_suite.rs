@@ -165,7 +165,10 @@ fn test_adaptive_engine_outcomes_ceiling_closure_and_no_repeats() {
     state_memo.history[0].outcome = "MEMORIZED".into();
     state_memo.history[0].score = 2;
     let rec_memo = suggest_next(&state_memo, &bank);
-    assert_eq!(rec_memo.auto_memorization_flag.as_deref(), Some("suspected"));
+    assert_eq!(
+        rec_memo.auto_memorization_flag.as_deref(),
+        Some("suspected")
+    );
     assert_eq!(rec_memo.updated_current_level, 1);
 
     // 3. Two consecutive failures -> recommends closing topic
@@ -323,7 +326,10 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
     let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
     bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
     let app = build_app(pool, Path::new("static"));
-    let bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let bearer = format!(
+        "Bearer {}",
+        login_token(&app, "admin@acme.dev", "Admin123!").await
+    );
 
     // 1. Create candidate
     let req = Request::builder()
@@ -442,7 +448,9 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/sessions/{session_id}/questions/{sq_id}/evaluate"))
+                .uri(format!(
+                    "/api/sessions/{session_id}/questions/{sq_id}/evaluate"
+                ))
                 .header("content-type", "application/json")
                 .header("authorization", &bearer)
                 .body(Body::from(
@@ -586,7 +594,8 @@ async fn test_saas_company_isolation_interviewer_attribution_and_candidate_edit(
         .await
         .unwrap();
     assert_eq!(reg_resp.status(), StatusCode::OK);
-    let reg_body: Value = serde_json::from_slice(&reg_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let reg_body: Value =
+        serde_json::from_slice(&reg_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let nova_bearer = format!("Bearer {}", reg_body["token"].as_str().unwrap());
 
     // 2. Create & edit candidate under Nova FinTech
@@ -604,7 +613,8 @@ async fn test_saas_company_isolation_interviewer_attribution_and_candidate_edit(
         .await
         .unwrap();
     assert_eq!(c_resp.status(), StatusCode::OK);
-    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand: Value =
+        serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let cand_id = cand["id"].as_str().unwrap().to_string();
 
     let edit_resp = app
@@ -623,7 +633,10 @@ async fn test_saas_company_isolation_interviewer_attribution_and_candidate_edit(
     assert_eq!(edit_resp.status(), StatusCode::OK);
 
     // 3. Verify strict SaaS isolation: Acme Engineering Admin MUST NOT see Nova FinTech's candidate!
-    let acme_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let acme_bearer = format!(
+        "Bearer {}",
+        login_token(&app, "admin@acme.dev", "Admin123!").await
+    );
     let def_list_resp = app
         .clone()
         .oneshot(
@@ -635,7 +648,15 @@ async fn test_saas_company_isolation_interviewer_attribution_and_candidate_edit(
         )
         .await
         .unwrap();
-    let def_list: Value = serde_json::from_slice(&def_list_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let def_list: Value = serde_json::from_slice(
+        &def_list_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
     assert_eq!(def_list.as_array().unwrap().len(), 0);
 
     // 4. Start session with interviewer attribution + sample questions per category
@@ -661,7 +682,8 @@ async fn test_saas_company_isolation_interviewer_attribution_and_candidate_edit(
         .await
         .unwrap();
     assert_eq!(sess_resp.status(), StatusCode::OK);
-    let sess: Value = serde_json::from_slice(&sess_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sess: Value =
+        serde_json::from_slice(&sess_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(sess["session"]["interviewer_name"], "Hossam El-Sayed");
     assert_eq!(sess["session"]["company_name"], "Nova FinTech");
     assert_eq!(sess["questions"].as_array().unwrap().len(), 2);
@@ -691,14 +713,28 @@ async fn test_iam_rbac_enforcement_user_lifecycle_and_audit_log() {
     // 1. Unauthenticated request -> 401
     let unauth = app
         .clone()
-        .oneshot(Request::builder().uri("/api/candidates").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/api/candidates")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
 
-    let admin_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
-    let iv_bearer = format!("Bearer {}", login_token(&app, "interviewer@acme.dev", "Interviewer123!").await);
-    let viewer_bearer = format!("Bearer {}", login_token(&app, "viewer@acme.dev", "Viewer123!").await);
+    let admin_bearer = format!(
+        "Bearer {}",
+        login_token(&app, "admin@acme.dev", "Admin123!").await
+    );
+    let iv_bearer = format!(
+        "Bearer {}",
+        login_token(&app, "interviewer@acme.dev", "Interviewer123!").await
+    );
+    let viewer_bearer = format!(
+        "Bearer {}",
+        login_token(&app, "viewer@acme.dev", "Viewer123!").await
+    );
 
     // 2. Viewer is blocked from creating candidates (403)
     let viewer_create = app
@@ -709,7 +745,9 @@ async fn test_iam_rbac_enforcement_user_lifecycle_and_audit_log() {
                 .uri("/api/candidates")
                 .header("content-type", "application/json")
                 .header("authorization", &viewer_bearer)
-                .body(Body::from(json!({"display_name": "Blocked Cand", "target_role": "senior"}).to_string()))
+                .body(Body::from(
+                    json!({"display_name": "Blocked Cand", "target_role": "senior"}).to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -725,13 +763,16 @@ async fn test_iam_rbac_enforcement_user_lifecycle_and_audit_log() {
                 .uri("/api/candidates")
                 .header("content-type", "application/json")
                 .header("authorization", &iv_bearer)
-                .body(Body::from(json!({"display_name": "Allowed Cand", "target_role": "backend"}).to_string()))
+                .body(Body::from(
+                    json!({"display_name": "Allowed Cand", "target_role": "backend"}).to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(iv_create.status(), StatusCode::OK);
-    let cand: Value = serde_json::from_slice(&iv_create.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand: Value =
+        serde_json::from_slice(&iv_create.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let cand_id = cand["id"].as_str().unwrap();
 
     let iv_del = app
@@ -784,10 +825,15 @@ async fn test_iam_rbac_enforcement_user_lifecycle_and_audit_log() {
         .await
         .unwrap();
     assert_eq!(new_u_resp.status(), StatusCode::OK);
-    let new_u: Value = serde_json::from_slice(&new_u_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let new_u: Value =
+        serde_json::from_slice(&new_u_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     let new_u_id = new_u["id"].as_str().unwrap();
 
-    let temp_bearer = format!("Bearer {}", login_token(&app, "temp@acme.dev", "TempPassword1!").await);
+    let temp_bearer = format!(
+        "Bearer {}",
+        login_token(&app, "temp@acme.dev", "TempPassword1!").await
+    );
 
     let disable_resp = app
         .clone()
@@ -830,7 +876,9 @@ async fn test_iam_rbac_enforcement_user_lifecycle_and_audit_log() {
         .await
         .unwrap();
     assert_eq!(audit_resp.status(), StatusCode::OK);
-    let audits: Value = serde_json::from_slice(&audit_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let audits: Value =
+        serde_json::from_slice(&audit_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     let actions: Vec<&str> = audits
         .as_array()
         .unwrap()
@@ -842,15 +890,20 @@ async fn test_iam_rbac_enforcement_user_lifecycle_and_audit_log() {
     assert!(actions.contains(&"USER_UPDATED"));
 }
 
-
 #[tokio::test]
 async fn test_multi_company_dashboard_analytics_and_access_control() {
     let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
     bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
     let app = build_app(pool, Path::new("static"));
 
-    let admin_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
-    let viewer_bearer = format!("Bearer {}", login_token(&app, "viewer@acme.dev", "Viewer123!").await);
+    let admin_bearer = format!(
+        "Bearer {}",
+        login_token(&app, "admin@acme.dev", "Admin123!").await
+    );
+    let viewer_bearer = format!(
+        "Bearer {}",
+        login_token(&app, "viewer@acme.dev", "Viewer123!").await
+    );
 
     // 1. Admin creates 1 candidate in default-company and 1 candidate in orbit-cloud
     let c1 = app
@@ -862,7 +915,9 @@ async fn test_multi_company_dashboard_analytics_and_access_control() {
                 .header("content-type", "application/json")
                 .header("authorization", &admin_bearer)
                 .header("x-company-id", "default-company")
-                .body(Body::from(json!({"display_name": "Acme Cand", "target_role": "senior"}).to_string()))
+                .body(Body::from(
+                    json!({"display_name": "Acme Cand", "target_role": "senior"}).to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -878,7 +933,9 @@ async fn test_multi_company_dashboard_analytics_and_access_control() {
                 .header("content-type", "application/json")
                 .header("authorization", &admin_bearer)
                 .header("x-company-id", "orbit-cloud")
-                .body(Body::from(json!({"display_name": "Orbit Cand", "target_role": "lead"}).to_string()))
+                .body(Body::from(
+                    json!({"display_name": "Orbit Cand", "target_role": "lead"}).to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -898,7 +955,8 @@ async fn test_multi_company_dashboard_analytics_and_access_control() {
         .await
         .unwrap();
     assert_eq!(all_resp.status(), StatusCode::OK);
-    let all_json: Value = serde_json::from_slice(&all_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let all_json: Value =
+        serde_json::from_slice(&all_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(all_json["multi_company_enabled"], true);
     assert_eq!(all_json["kpis"]["total_candidates"], 2);
 
@@ -915,7 +973,9 @@ async fn test_multi_company_dashboard_analytics_and_access_control() {
         .await
         .unwrap();
     assert_eq!(orbit_resp.status(), StatusCode::OK);
-    let orbit_json: Value = serde_json::from_slice(&orbit_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let orbit_json: Value =
+        serde_json::from_slice(&orbit_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(orbit_json["kpis"]["total_candidates"], 1);
 
     // 4. Single-company Viewer is BLOCKED (403) from filtering orbit-cloud
@@ -941,7 +1001,10 @@ async fn test_multi_company_dashboard_analytics_and_access_control() {
                 .uri("/api/iam/users/acme-viewer/companies")
                 .header("content-type", "application/json")
                 .header("authorization", &admin_bearer)
-                .body(Body::from(json!({"company_ids": ["default-company", "orbit-cloud"], "role": "viewer"}).to_string()))
+                .body(Body::from(
+                    json!({"company_ids": ["default-company", "orbit-cloud"], "role": "viewer"})
+                        .to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -960,11 +1023,11 @@ async fn test_multi_company_dashboard_analytics_and_access_control() {
         .await
         .unwrap();
     assert_eq!(v_allowed.status(), StatusCode::OK);
-    let v_json: Value = serde_json::from_slice(&v_allowed.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let v_json: Value =
+        serde_json::from_slice(&v_allowed.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(v_json["multi_company_enabled"], true);
     assert_eq!(v_json["kpis"]["total_candidates"], 1);
 }
-
 
 #[tokio::test]
 async fn test_phase1_p0_blueprint_evidence_calibration_and_blind_panel() {
@@ -972,8 +1035,14 @@ async fn test_phase1_p0_blueprint_evidence_calibration_and_blind_panel() {
     bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
     let app = build_app(pool, Path::new("static"));
 
-    let admin_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
-    let iv_bearer = format!("Bearer {}", login_token(&app, "interviewer@acme.dev", "Interviewer123!").await);
+    let admin_bearer = format!(
+        "Bearer {}",
+        login_token(&app, "admin@acme.dev", "Admin123!").await
+    );
+    let iv_bearer = format!(
+        "Bearer {}",
+        login_token(&app, "interviewer@acme.dev", "Interviewer123!").await
+    );
 
     // 1. P0-A: JD -> Interview Blueprint + Coverage Gap Detection
     let bp_resp = app
@@ -998,10 +1067,17 @@ async fn test_phase1_p0_blueprint_evidence_calibration_and_blind_panel() {
         .await
         .unwrap();
     assert_eq!(bp_resp.status(), StatusCode::OK);
-    let bp: Value = serde_json::from_slice(&bp_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let bp: Value =
+        serde_json::from_slice(&bp_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(bp["detected_role"], "senior");
-    assert!(!bp["gaps"].as_array().unwrap().is_empty(), "React/K8s should be flagged as explicit coverage gaps");
-    assert!(!bp["suggested_plan"]["sample_question_ids"].as_array().unwrap().is_empty());
+    assert!(
+        !bp["gaps"].as_array().unwrap().is_empty(),
+        "React/K8s should be flagged as explicit coverage gaps"
+    );
+    assert!(!bp["suggested_plan"]["sample_question_ids"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     // 2. P0-B & P0-C: Create candidate, run 2 sessions (Admin=5, Interviewer=2) with structured Evidence
     let c_resp = app
@@ -1012,12 +1088,15 @@ async fn test_phase1_p0_blueprint_evidence_calibration_and_blind_panel() {
                 .uri("/api/candidates")
                 .header("content-type", "application/json")
                 .header("authorization", &admin_bearer)
-                .body(Body::from(json!({"display_name": "Tariq M.", "target_role": "senior"}).to_string()))
+                .body(Body::from(
+                    json!({"display_name": "Tariq M.", "target_role": "senior"}).to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand: Value =
+        serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let cand_id = cand["id"].as_str().unwrap().to_string();
 
     for (bearer, score) in [(&admin_bearer, 5), (&iv_bearer, 2)] {
@@ -1041,9 +1120,13 @@ async fn test_phase1_p0_blueprint_evidence_calibration_and_blind_panel() {
             )
             .await
             .unwrap();
-        let sess: Value = serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let sess: Value =
+            serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
         let sid = sess["session"]["id"].as_str().unwrap();
-        let sq_id = sess["questions"][0]["session_question_id"].as_str().unwrap();
+        let sq_id = sess["questions"][0]["session_question_id"]
+            .as_str()
+            .unwrap();
 
         let ev_resp = app
             .clone()
@@ -1081,10 +1164,21 @@ async fn test_phase1_p0_blueprint_evidence_calibration_and_blind_panel() {
             )
             .await
             .unwrap();
-        let rep: Value = serde_json::from_slice(&rep_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
-        assert_eq!(rep["answers"][0]["evidence_quote"], "Explained Outbox pattern clearly");
-        assert_eq!(rep["answers"][0]["misconception"], "Missed partial-failure recovery");
-        assert_eq!(rep["answers"][0]["next_validation"], "Probe consumer idempotency");
+        let rep: Value =
+            serde_json::from_slice(&rep_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(
+            rep["answers"][0]["evidence_quote"],
+            "Explained Outbox pattern clearly"
+        );
+        assert_eq!(
+            rep["answers"][0]["misconception"],
+            "Missed partial-failure recovery"
+        );
+        assert_eq!(
+            rep["answers"][0]["next_validation"],
+            "Probe consumer idempotency"
+        );
     }
 
     // Verify P0-C Calibration detects the 3.0-point spread across interviewers on java-core
@@ -1100,7 +1194,8 @@ async fn test_phase1_p0_blueprint_evidence_calibration_and_blind_panel() {
         .await
         .unwrap();
     assert_eq!(cal_resp.status(), StatusCode::OK);
-    let cal: Value = serde_json::from_slice(&cal_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cal: Value =
+        serde_json::from_slice(&cal_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(cal["interviewers"].as_array().unwrap().len(), 2);
     assert_eq!(cal["topic_consistency"][0]["needs_calibration"], true);
 
@@ -1130,7 +1225,8 @@ async fn test_phase1_p0_blueprint_evidence_calibration_and_blind_panel() {
         .await
         .unwrap();
     assert_eq!(p_resp.status(), StatusCode::OK);
-    let panel: Value = serde_json::from_slice(&p_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let panel: Value =
+        serde_json::from_slice(&p_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let panel_id = panel["panel"]["id"].as_str().unwrap();
 
     // Admin submits first
@@ -1163,7 +1259,9 @@ async fn test_phase1_p0_blueprint_evidence_calibration_and_blind_panel() {
         )
         .await
         .unwrap();
-    let bv: Value = serde_json::from_slice(&blind_view.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let bv: Value =
+        serde_json::from_slice(&blind_view.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(bv["blind_active"], true);
     let admin_card = bv["assignments"]
         .as_array()
@@ -1191,7 +1289,8 @@ async fn test_phase1_p0_blueprint_evidence_calibration_and_blind_panel() {
         .await
         .unwrap();
     assert_eq!(sub2.status(), StatusCode::OK);
-    let unlocked: Value = serde_json::from_slice(&sub2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let unlocked: Value =
+        serde_json::from_slice(&sub2.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(unlocked["blind_active"], false);
     assert_eq!(unlocked["panel"]["status"], "debrief");
     assert_eq!(unlocked["consensus_avg_score"], 4.8);
@@ -1213,18 +1312,22 @@ async fn test_phase1_p0_blueprint_evidence_calibration_and_blind_panel() {
         .await
         .unwrap();
     assert_eq!(close_resp.status(), StatusCode::OK);
-    let closed: Value = serde_json::from_slice(&close_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let closed: Value =
+        serde_json::from_slice(&close_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(closed["panel"]["status"], "closed");
     assert_eq!(closed["panel"]["final_decision"], "HIRE");
 }
-
 
 #[tokio::test]
 async fn test_v6_ai_provider_mock_server_positions_modes_and_compare() {
     let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
     bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
     let app = build_app(pool, Path::new("static"));
-    let admin_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let admin_bearer = format!(
+        "Bearer {}",
+        login_token(&app, "admin@acme.dev", "Admin123!").await
+    );
 
     // 1. When AI is disabled, /api/ai/followup MUST return 400 (never fake AI!)
     let disabled_resp = app
@@ -1235,7 +1338,9 @@ async fn test_v6_ai_provider_mock_server_positions_modes_and_compare() {
                 .uri("/api/ai/followup")
                 .header("content-type", "application/json")
                 .header("authorization", &admin_bearer)
-                .body(Body::from(json!({"question_en": "Explain Outbox pattern"}).to_string()))
+                .body(Body::from(
+                    json!({"question_en": "Explain Outbox pattern"}).to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -1343,10 +1448,14 @@ async fn test_v6_ai_provider_mock_server_positions_modes_and_compare() {
         .await
         .unwrap();
     assert_eq!(fu_resp.status(), StatusCode::OK);
-    let fu: Value = serde_json::from_slice(&fu_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let fu: Value =
+        serde_json::from_slice(&fu_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(fu["ai_powered"], true);
     assert_eq!(fu["human_review_required"], true);
-    assert!(fu["result"]["followup_ar"].as_str().unwrap().contains("Kafka"));
+    assert!(fu["result"]["followup_ar"]
+        .as_str()
+        .unwrap()
+        .contains("Kafka"));
 
     let draft_resp = app
         .clone()
@@ -1356,13 +1465,18 @@ async fn test_v6_ai_provider_mock_server_positions_modes_and_compare() {
                 .uri("/api/ai/evaluate-draft")
                 .header("content-type", "application/json")
                 .header("authorization", &admin_bearer)
-                .body(Body::from(json!({"question_en": "Outbox", "candidate_answer": "Used Debezium CDC relay"}).to_string()))
+                .body(Body::from(
+                    json!({"question_en": "Outbox", "candidate_answer": "Used Debezium CDC relay"})
+                        .to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(draft_resp.status(), StatusCode::OK);
-    let draft: Value = serde_json::from_slice(&draft_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let draft: Value =
+        serde_json::from_slice(&draft_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(draft["deterministic_score_unchanged"], true);
     assert_eq!(draft["draft"]["suggested_score_1_to_6"], 5);
 
@@ -1396,7 +1510,8 @@ async fn test_v6_ai_provider_mock_server_positions_modes_and_compare() {
         .await
         .unwrap();
     assert_eq!(pos_resp.status(), StatusCode::OK);
-    let pos: Value = serde_json::from_slice(&pos_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let pos: Value =
+        serde_json::from_slice(&pos_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let pos_id = pos["id"].as_str().unwrap().to_string();
 
     let c_resp = app
@@ -1413,7 +1528,8 @@ async fn test_v6_ai_provider_mock_server_positions_modes_and_compare() {
         .await
         .unwrap();
     assert_eq!(c_resp.status(), StatusCode::OK);
-    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand: Value =
+        serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let cand_id = cand["id"].as_str().unwrap();
 
     let s_resp = app
@@ -1430,7 +1546,8 @@ async fn test_v6_ai_provider_mock_server_positions_modes_and_compare() {
         .await
         .unwrap();
     assert_eq!(s_resp.status(), StatusCode::OK);
-    let sess: Value = serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sess: Value =
+        serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(sess["session"]["interview_mode"], "coding");
     assert_eq!(sess["session"]["meeting_link"], "https://meet.example/123");
 
@@ -1446,11 +1563,11 @@ async fn test_v6_ai_provider_mock_server_positions_modes_and_compare() {
         .await
         .unwrap();
     assert_eq!(cmp_resp.status(), StatusCode::OK);
-    let cmp: Value = serde_json::from_slice(&cmp_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cmp: Value =
+        serde_json::from_slice(&cmp_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(cmp["candidates"].as_array().unwrap().len(), 1);
     assert_eq!(cmp["candidates"][0]["has_resume"], true);
 }
-
 
 #[test]
 fn test_ai_api_key_encrypted_at_rest_in_sqlite() {
@@ -1458,8 +1575,14 @@ fn test_ai_api_key_encrypted_at_rest_in_sqlite() {
     let c1 = interview_iq::ai::encrypt_secret(secret).unwrap();
     let c2 = interview_iq::ai::encrypt_secret(secret).unwrap();
     assert!(c1.starts_with("enc:v1:"));
-    assert!(!c1.contains(secret), "Plaintext secret must never appear in ciphertext");
-    assert_ne!(c1, c2, "Fresh random 96-bit nonce must produce distinct ciphertexts");
+    assert!(
+        !c1.contains(secret),
+        "Plaintext secret must never appear in ciphertext"
+    );
+    assert_ne!(
+        c1, c2,
+        "Fresh random 96-bit nonce must produce distinct ciphertexts"
+    );
     assert_eq!(interview_iq::ai::decrypt_secret(&c1).unwrap(), secret);
     assert_eq!(interview_iq::ai::decrypt_secret(&c2).unwrap(), secret);
 
@@ -1473,7 +1596,13 @@ fn test_ai_api_key_encrypted_at_rest_in_sqlite() {
         temperature: 0.2,
         timeout_sec: 20,
     };
-    interview_iq::ai::save_company_ai_config(&conn, "default-company", &cfg, "2026-12-17T00:00:00Z").unwrap();
+    interview_iq::ai::save_company_ai_config(
+        &conn,
+        "default-company",
+        &cfg,
+        "2026-12-17T00:00:00Z",
+    )
+    .unwrap();
 
     // Verify raw DB column is encrypted at rest
     let raw_col: String = conn
@@ -1490,7 +1619,6 @@ fn test_ai_api_key_encrypted_at_rest_in_sqlite() {
     let loaded = interview_iq::ai::load_company_ai_config(&conn, "default-company").unwrap();
     assert_eq!(loaded.api_key, secret);
 }
-
 
 #[tokio::test]
 async fn test_audit_security_expiry_revocation_and_sysdesign() {
@@ -1575,7 +1703,10 @@ async fn test_audit_security_expiry_revocation_and_sysdesign() {
     assert_eq!(expired_call.status(), StatusCode::UNAUTHORIZED);
 
     // 4. System Design & Leadership persistence roundtrip (PUT + GET /api/sessions/:id/sysdesign)
-    let fresh_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let fresh_bearer = format!(
+        "Bearer {}",
+        login_token(&app, "admin@acme.dev", "Admin123!").await
+    );
     let c_resp = app
         .clone()
         .oneshot(
@@ -1584,12 +1715,16 @@ async fn test_audit_security_expiry_revocation_and_sysdesign() {
                 .uri("/api/candidates")
                 .header("content-type", "application/json")
                 .header("authorization", &fresh_bearer)
-                .body(Body::from(json!({"display_name": "SysDesign Cand", "target_role": "architect"}).to_string()))
+                .body(Body::from(
+                    json!({"display_name": "SysDesign Cand", "target_role": "architect"})
+                        .to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand: Value =
+        serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let cand_id = cand["id"].as_str().unwrap();
 
     let s_resp = app
@@ -1600,12 +1735,15 @@ async fn test_audit_security_expiry_revocation_and_sysdesign() {
                 .uri("/api/sessions")
                 .header("content-type", "application/json")
                 .header("authorization", &fresh_bearer)
-                .body(Body::from(json!({"candidate_id": cand_id, "target_role": "architect"}).to_string()))
+                .body(Body::from(
+                    json!({"candidate_id": cand_id, "target_role": "architect"}).to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    let sess: Value = serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sess: Value =
+        serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let sid = sess["session"]["id"].as_str().unwrap();
 
     let put_sd = app
@@ -1643,11 +1781,11 @@ async fn test_audit_security_expiry_revocation_and_sysdesign() {
         .await
         .unwrap();
     assert_eq!(get_sd.status(), StatusCode::OK);
-    let sd: Value = serde_json::from_slice(&get_sd.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sd: Value =
+        serde_json::from_slice(&get_sd.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(sd["scenario_title"], "Multi-Region Payments Ledger");
     assert_eq!(sd["leadership_score"], 5.0);
 }
-
 
 #[tokio::test]
 async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery() {
@@ -1664,7 +1802,10 @@ async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery()
                     .method("POST")
                     .uri("/api/auth/login")
                     .header("content-type", "application/json")
-                    .body(Body::from(json!({"email": "ratelimit-test@acme.dev", "password": "wrong"}).to_string()))
+                    .body(Body::from(
+                        json!({"email": "ratelimit-test@acme.dev", "password": "wrong"})
+                            .to_string(),
+                    ))
                     .unwrap(),
             )
             .await
@@ -1678,7 +1819,9 @@ async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery()
                 .method("POST")
                 .uri("/api/auth/login")
                 .header("content-type", "application/json")
-                .body(Body::from(json!({"email": "ratelimit-test@acme.dev", "password": "wrong"}).to_string()))
+                .body(Body::from(
+                    json!({"email": "ratelimit-test@acme.dev", "password": "wrong"}).to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -1686,7 +1829,10 @@ async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery()
     assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
 
     // 2. V7 Per-Tenant Settings Isolation
-    let acme_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let acme_bearer = format!(
+        "Bearer {}",
+        login_token(&app, "admin@acme.dev", "Admin123!").await
+    );
     let reg = app
         .clone()
         .oneshot(
@@ -1708,7 +1854,8 @@ async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery()
         )
         .await
         .unwrap();
-    let reg_body: Value = serde_json::from_slice(&reg.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let reg_body: Value =
+        serde_json::from_slice(&reg.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let zenith_bearer = format!("Bearer {}", reg_body["token"].as_str().unwrap());
 
     let put_acme = app
@@ -1719,7 +1866,9 @@ async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery()
                 .uri("/api/settings")
                 .header("content-type", "application/json")
                 .header("authorization", &acme_bearer)
-                .body(Body::from(json!({"role_senior_min_tech": "4.9"}).to_string()))
+                .body(Body::from(
+                    json!({"role_senior_min_tech": "4.9"}).to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -1737,7 +1886,9 @@ async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery()
         )
         .await
         .unwrap();
-    let z_set: Value = serde_json::from_slice(&get_zenith.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let z_set: Value =
+        serde_json::from_slice(&get_zenith.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(z_set["settings"]["role_senior_min_tech"], "3.8");
 
     // 3. Real AI-Powered JD Blueprint (disabled -> live mock AI -> 500 failure fallback)
@@ -1754,7 +1905,9 @@ async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery()
         )
         .await
         .unwrap();
-    let bp_d: Value = serde_json::from_slice(&bp_disabled.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let bp_d: Value =
+        serde_json::from_slice(&bp_disabled.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(bp_d["ai_powered"], false);
     assert_eq!(bp_d["analysis_mode"], "deterministic_fallback");
 
@@ -1812,10 +1965,15 @@ async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery()
         .await
         .unwrap();
     assert_eq!(bp_ai_resp.status(), StatusCode::OK);
-    let bp_ai: Value = serde_json::from_slice(&bp_ai_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let bp_ai: Value =
+        serde_json::from_slice(&bp_ai_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(bp_ai["ai_powered"], true);
     assert_eq!(bp_ai["analysis_mode"], "ai_plus_deterministic_validation");
-    assert_eq!(bp_ai["ai_insights"]["required_competencies"][0]["why_included"], "Core settlement engine concurrency");
+    assert_eq!(
+        bp_ai["ai_insights"]["required_competencies"][0]["why_included"],
+        "Core settlement engine concurrency"
+    );
 
     // 4. Failing AI provider (HTTP 500) -> Blueprint falls back honestly AND /api/ai/evaluate-draft returns 400 (never fabricates score)
     let mock_fail = axum::Router::new().route(
@@ -1857,7 +2015,9 @@ async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery()
         .await
         .unwrap();
     assert_eq!(bp_fb_resp.status(), StatusCode::OK);
-    let bp_fb: Value = serde_json::from_slice(&bp_fb_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let bp_fb: Value =
+        serde_json::from_slice(&bp_fb_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(bp_fb["ai_powered"], false);
     assert_eq!(bp_fb["analysis_mode"], "deterministic_fallback");
     assert!(bp_fb["ai_notice"].as_str().unwrap().contains("unavailable"));
@@ -1870,7 +2030,9 @@ async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery()
                 .uri("/api/ai/evaluate-draft")
                 .header("content-type", "application/json")
                 .header("authorization", &acme_bearer)
-                .body(Body::from(json!({"question_en": "Outbox", "candidate_answer": "Used outbox"}).to_string()))
+                .body(Body::from(
+                    json!({"question_en": "Outbox", "candidate_answer": "Used outbox"}).to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -1878,14 +2040,16 @@ async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery()
     assert_eq!(eval_fail.status(), StatusCode::BAD_REQUEST);
 }
 
-
 #[tokio::test]
 async fn test_wp01_question_bank_tenant_isolation_and_global_immutability() {
     let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
     bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
     let app = build_app(pool, Path::new("static"));
 
-    let tenant_a = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let tenant_a = format!(
+        "Bearer {}",
+        login_token(&app, "admin@acme.dev", "Admin123!").await
+    );
 
     // Register Tenant B ("Beta Corp")
     let reg_b = app
@@ -2119,7 +2283,10 @@ async fn test_wp01_question_bank_tenant_isolation_and_global_immutability() {
             .to_vec(),
     )
     .unwrap();
-    assert!(!b_exp_str.contains(&a_copy_id), "Tenant B export must never contain Tenant A's private question");
+    assert!(
+        !b_exp_str.contains(&a_copy_id),
+        "Tenant B export must never contain Tenant A's private question"
+    );
 
     let b_put = app
         .clone()
@@ -2227,7 +2394,8 @@ async fn test_wp01_question_bank_tenant_isolation_and_global_immutability() {
         .await
         .unwrap();
     let audits: Value =
-        serde_json::from_slice(&audits_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        serde_json::from_slice(&audits_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     let actions: Vec<&str> = audits
         .as_array()
         .unwrap()
@@ -2240,14 +2408,16 @@ async fn test_wp01_question_bank_tenant_isolation_and_global_immutability() {
     assert!(actions.contains(&"QUESTION_RETIRED"));
 }
 
-
 #[tokio::test]
 async fn test_wp02_ai_jd_blueprint_validation_dedup_provenance_and_edit() {
     let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
     bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
     let app = build_app(pool, Path::new("static"));
 
-    let admin = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let admin = format!(
+        "Bearer {}",
+        login_token(&app, "admin@acme.dev", "Admin123!").await
+    );
 
     // 1. Invalid AI response (missing required_competencies) -> graceful deterministic fallback
     let mock_invalid = axum::Router::new().route(
@@ -2314,10 +2484,21 @@ async fn test_wp02_ai_jd_blueprint_validation_dedup_provenance_and_edit() {
         .await
         .unwrap();
     assert_eq!(bp_invalid_resp.status(), StatusCode::OK);
-    let bp_invalid: Value = serde_json::from_slice(&bp_invalid_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let bp_invalid: Value = serde_json::from_slice(
+        &bp_invalid_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
     assert_eq!(bp_invalid["ai_powered"], false);
     assert_eq!(bp_invalid["analysis_mode"], "deterministic_fallback");
-    assert!(bp_invalid["ai_notice"].as_str().unwrap_or("").contains("schema validation"));
+    assert!(bp_invalid["ai_notice"]
+        .as_str()
+        .unwrap_or("")
+        .contains("schema validation"));
 
     // 2. Valid AI response with duplicate competencies, out-of-range level/weight, invented question IDs, and unsupported skill
     let mock_valid = axum::Router::new().route(
@@ -2422,7 +2603,9 @@ async fn test_wp02_ai_jd_blueprint_validation_dedup_provenance_and_edit() {
         .await
         .unwrap();
     assert_eq!(bp_ok_resp.status(), StatusCode::OK);
-    let bp_ok: Value = serde_json::from_slice(&bp_ok_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let bp_ok: Value =
+        serde_json::from_slice(&bp_ok_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     let bp_id = bp_ok["id"].as_str().unwrap().to_string();
 
     assert_eq!(bp_ok["ai_powered"], true);
@@ -2435,22 +2618,53 @@ async fn test_wp02_ai_jd_blueprint_validation_dedup_provenance_and_edit() {
     let comps = bp_ok["competencies"].as_array().unwrap();
     let conc_matches: Vec<&Value> = comps
         .iter()
-        .filter(|c| c["requirement"].as_str().unwrap_or("").eq_ignore_ascii_case("Java Concurrency"))
+        .filter(|c| {
+            c["requirement"]
+                .as_str()
+                .unwrap_or("")
+                .eq_ignore_ascii_case("Java Concurrency")
+        })
         .collect();
-    assert_eq!(conc_matches.len(), 1, "Duplicate competencies must be deduplicated");
-    assert_eq!(conc_matches[0]["required_level"], 5, "Level 99 must be clamped to 5");
+    assert_eq!(
+        conc_matches.len(),
+        1,
+        "Duplicate competencies must be deduplicated"
+    );
+    assert_eq!(
+        conc_matches[0]["required_level"], 5,
+        "Level 99 must be clamped to 5"
+    );
 
     let plan_topics = bp_ok["suggested_plan"]["topics"].as_array().unwrap();
-    let conc_topic = plan_topics.iter().find(|t| t["topic_slug"] == "java-core").unwrap();
-    assert_eq!(conc_topic["weight"], 5.0, "Weight 50.0 must be clamped to 5.0");
+    let conc_topic = plan_topics
+        .iter()
+        .find(|t| t["topic_slug"] == "java-core")
+        .unwrap();
+    assert_eq!(
+        conc_topic["weight"], 5.0,
+        "Weight 50.0 must be clamped to 5.0"
+    );
 
     let bp_str = bp_ok.to_string();
-    assert!(!bp_str.contains("HALLUCINATED-Q-999"), "AI-invented question IDs must never be trusted");
-
-    let ebpf_comp = comps.iter().find(|c| c["requirement"] == "Rust eBPF Kernel Tracing").unwrap();
-    assert_eq!(ebpf_comp["coverage_status"], "gap", "Unsupported topic must be preserved as explicit gap");
     assert!(
-        bp_ok["gaps"].as_array().unwrap().iter().any(|g| g.as_str().unwrap_or("").contains("Rust eBPF")),
+        !bp_str.contains("HALLUCINATED-Q-999"),
+        "AI-invented question IDs must never be trusted"
+    );
+
+    let ebpf_comp = comps
+        .iter()
+        .find(|c| c["requirement"] == "Rust eBPF Kernel Tracing")
+        .unwrap();
+    assert_eq!(
+        ebpf_comp["coverage_status"], "gap",
+        "Unsupported topic must be preserved as explicit gap"
+    );
+    assert!(
+        bp_ok["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g.as_str().unwrap_or("").contains("Rust eBPF")),
         "Unsupported requirement must appear in blueprint gaps"
     );
 
@@ -2467,8 +2681,14 @@ async fn test_wp02_ai_jd_blueprint_validation_dedup_provenance_and_edit() {
         .await
         .unwrap();
     assert_eq!(list_resp.status(), StatusCode::OK);
-    let list_json: Value = serde_json::from_slice(&list_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    let saved = list_json.as_array().unwrap().iter().find(|b| b["id"] == bp_id).unwrap();
+    let list_json: Value =
+        serde_json::from_slice(&list_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let saved = list_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bp_id)
+        .unwrap();
     assert_eq!(saved["analysis_mode"], "ai_plus_deterministic_validation");
     assert_eq!(saved["ai_powered"], true);
     assert_eq!(saved["ai_provider"], "openai");
@@ -2507,10 +2727,17 @@ async fn test_wp02_ai_jd_blueprint_validation_dedup_provenance_and_edit() {
         )
         .await
         .unwrap();
-    assert_eq!(bad_edit.status(), StatusCode::BAD_REQUEST, "Hallucinated question ID must be rejected on blueprint edit");
+    assert_eq!(
+        bad_edit.status(),
+        StatusCode::BAD_REQUEST,
+        "Hallucinated question ID must be rejected on blueprint edit"
+    );
 
     // 5. PUT /api/blueprints/:id accepts valid interviewer edit and persists + audits
-    let valid_q = bp_ok["suggested_plan"]["sample_question_ids"][0].as_str().unwrap().to_string();
+    let valid_q = bp_ok["suggested_plan"]["sample_question_ids"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
     let ok_edit = app
         .clone()
         .oneshot(
@@ -2541,7 +2768,8 @@ async fn test_wp02_ai_jd_blueprint_validation_dedup_provenance_and_edit() {
         .await
         .unwrap();
     assert_eq!(ok_edit.status(), StatusCode::OK);
-    let edited: Value = serde_json::from_slice(&ok_edit.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let edited: Value =
+        serde_json::from_slice(&ok_edit.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(edited["title"], "Reviewed Senior Payments Blueprint");
     assert_eq!(edited["target_role"], "lead");
 
@@ -2554,12 +2782,16 @@ async fn test_wp02_ai_jd_blueprint_validation_dedup_provenance_and_edit() {
                 .uri("/api/candidates")
                 .header("content-type", "application/json")
                 .header("authorization", &admin)
-                .body(Body::from(json!({"display_name": "Blueprint Candidate", "target_role": "lead"}).to_string()))
+                .body(Body::from(
+                    json!({"display_name": "Blueprint Candidate", "target_role": "lead"})
+                        .to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand: Value =
+        serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let cand_id = cand["id"].as_str().unwrap();
 
     let topic_slugs: Vec<String> = edited["suggested_plan"]["topics"]
@@ -2597,8 +2829,12 @@ async fn test_wp02_ai_jd_blueprint_validation_dedup_provenance_and_edit() {
         .await
         .unwrap();
     assert_eq!(sess_resp.status(), StatusCode::OK);
-    let sess: Value = serde_json::from_slice(&sess_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert!(!sess["questions"].as_array().unwrap().is_empty(), "Edited blueprint must launch an actual interview with questions");
+    let sess: Value =
+        serde_json::from_slice(&sess_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(
+        !sess["questions"].as_array().unwrap().is_empty(),
+        "Edited blueprint must launch an actual interview with questions"
+    );
 
     // Audit trail must include BLUEPRINT_UPDATED
     let audit_resp = app
@@ -2612,13 +2848,18 @@ async fn test_wp02_ai_jd_blueprint_validation_dedup_provenance_and_edit() {
         )
         .await
         .unwrap();
-    let audits: Value = serde_json::from_slice(&audit_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let audits: Value =
+        serde_json::from_slice(&audit_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert!(
-        audits.as_array().unwrap().iter().any(|a| a["action"] == "BLUEPRINT_UPDATED"),
+        audits
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["action"] == "BLUEPRINT_UPDATED"),
         "Blueprint edit must be audited"
     );
 }
-
 
 #[tokio::test]
 async fn test_wp03_assessment_readiness_and_evidence_quality() {
@@ -2627,33 +2868,42 @@ async fn test_wp03_assessment_readiness_and_evidence_quality() {
 
     let mut weights = BTreeMap::new();
     weights.insert("java-core".into(), ("Java Core".into(), "جافا".into(), 2.0));
-    weights.insert("spring".into(), ("Spring Boot".into(), "سبرينج".into(), 2.0));
+    weights.insert(
+        "spring".into(),
+        ("Spring Boot".into(), "سبرينج".into(), 2.0),
+    );
     let th = ScoringThresholds::default();
 
-    let mk_ans = |id: &str, topic: &str, level: i32, score: i32, notes: &str, memo: &str| ScoredAnswerInput {
-        question_id: id.into(),
-        question_en: format!("Q {id}"),
-        question_ar: format!("س {id}"),
-        topic_slug: topic.into(),
-        topic_name_en: topic.into(),
-        topic_name_ar: topic.into(),
-        subtopic_slug: "general".into(),
-        level,
-        outcome: "GOOD".into(),
-        score,
-        practical_rating: Some(score),
-        problem_solving_rating: Some(score),
-        depth_rating: Some(score),
-        communication_rating: Some(5),
-        memorization_flag: memo.into(),
-        twist_asked: false,
-        twist_passed: None,
-        hit_kps: if notes.is_empty() { vec![] } else { vec!["kp1".into()] },
-        missed_kps: vec![],
-        notes: notes.into(),
-        evidence_quote: String::new(),
-        misconception: String::new(),
-        next_validation: String::new(),
+    let mk_ans = |id: &str, topic: &str, level: i32, score: i32, notes: &str, memo: &str| {
+        ScoredAnswerInput {
+            question_id: id.into(),
+            question_en: format!("Q {id}"),
+            question_ar: format!("س {id}"),
+            topic_slug: topic.into(),
+            topic_name_en: topic.into(),
+            topic_name_ar: topic.into(),
+            subtopic_slug: "general".into(),
+            level,
+            outcome: "GOOD".into(),
+            score,
+            practical_rating: Some(score),
+            problem_solving_rating: Some(score),
+            depth_rating: Some(score),
+            communication_rating: Some(5),
+            memorization_flag: memo.into(),
+            twist_asked: false,
+            twist_passed: None,
+            hit_kps: if notes.is_empty() {
+                vec![]
+            } else {
+                vec!["kp1".into()]
+            },
+            missed_kps: vec![],
+            notes: notes.into(),
+            evidence_quote: String::new(),
+            misconception: String::new(),
+            next_validation: String::new(),
+        }
     };
 
     // 1. 0 answers -> Insufficient Evidence, NO manufactured percentage
@@ -2665,7 +2915,14 @@ async fn test_wp03_assessment_readiness_and_evidence_quality() {
     assert!(!r0.assessment_readiness.reasons_ar.is_empty());
 
     // 2. 1 answer -> still Insufficient Evidence, technical_overall preserved, coverage_pct withheld
-    let a1 = vec![mk_ans("Q1", "java-core", 3, 5, "Explained JMM happens-before clearly", "none")];
+    let a1 = vec![mk_ans(
+        "Q1",
+        "java-core",
+        3,
+        5,
+        "Explained JMM happens-before clearly",
+        "none",
+    )];
     let r1 = compute_session_scores(&a1, &weights, None, None, None, None, "", &th);
     assert_eq!(r1.technical_overall, Some(5.0));
     assert_eq!(r1.assessment_readiness.status, "Insufficient Evidence");
@@ -2673,8 +2930,22 @@ async fn test_wp03_assessment_readiness_and_evidence_quality() {
 
     // 3. 2 answers on 1 of 2 topics -> Partially Assessed (50% coverage, unassessed topic in critical gaps)
     let a2 = vec![
-        mk_ans("Q1", "java-core", 3, 5, "Explained JMM happens-before", "none"),
-        mk_ans("Q2", "java-core", 4, 4, "Handled ForkJoinPool deadlock", "none"),
+        mk_ans(
+            "Q1",
+            "java-core",
+            3,
+            5,
+            "Explained JMM happens-before",
+            "none",
+        ),
+        mk_ans(
+            "Q2",
+            "java-core",
+            4,
+            4,
+            "Handled ForkJoinPool deadlock",
+            "none",
+        ),
     ];
     let r2 = compute_session_scores(&a2, &weights, None, None, None, None, "", &th);
     assert_eq!(r2.assessment_readiness.status, "Partially Assessed");
@@ -2687,10 +2958,38 @@ async fn test_wp03_assessment_readiness_and_evidence_quality() {
 
     // 4. All topics assessed with >=2 answers each, documented evidence, zero memorization flags -> Sufficient Evidence
     let a4 = vec![
-        mk_ans("Q1", "java-core", 3, 5, "Explained JMM happens-before", "none"),
-        mk_ans("Q2", "java-core", 4, 4, "Diagnosed virtual thread pinning", "none"),
-        mk_ans("Q3", "spring", 3, 4, "Explained @Transactional self-invocation proxy", "none"),
-        mk_ans("Q4", "spring", 4, 5, "Separated REQUIRES_NEW audit ledger transaction", "none"),
+        mk_ans(
+            "Q1",
+            "java-core",
+            3,
+            5,
+            "Explained JMM happens-before",
+            "none",
+        ),
+        mk_ans(
+            "Q2",
+            "java-core",
+            4,
+            4,
+            "Diagnosed virtual thread pinning",
+            "none",
+        ),
+        mk_ans(
+            "Q3",
+            "spring",
+            3,
+            4,
+            "Explained @Transactional self-invocation proxy",
+            "none",
+        ),
+        mk_ans(
+            "Q4",
+            "spring",
+            4,
+            5,
+            "Separated REQUIRES_NEW audit ledger transaction",
+            "none",
+        ),
     ];
     let r4 = compute_session_scores(&a4, &weights, None, None, None, None, "HIRE", &th);
     assert_eq!(r4.technical_overall, Some(4.5));
@@ -2701,9 +3000,30 @@ async fn test_wp03_assessment_readiness_and_evidence_quality() {
 
     // 5. Same 4 answers but with an unresolved memorization flag -> drops from Sufficient to Partially Assessed
     let a4_memo = vec![
-        mk_ans("Q1", "java-core", 3, 5, "Explained JMM happens-before", "suspected"),
-        mk_ans("Q2", "java-core", 4, 4, "Diagnosed virtual thread pinning", "none"),
-        mk_ans("Q3", "spring", 3, 4, "Explained @Transactional proxy", "none"),
+        mk_ans(
+            "Q1",
+            "java-core",
+            3,
+            5,
+            "Explained JMM happens-before",
+            "suspected",
+        ),
+        mk_ans(
+            "Q2",
+            "java-core",
+            4,
+            4,
+            "Diagnosed virtual thread pinning",
+            "none",
+        ),
+        mk_ans(
+            "Q3",
+            "spring",
+            3,
+            4,
+            "Explained @Transactional proxy",
+            "none",
+        ),
         mk_ans("Q4", "spring", 4, 5, "Separated REQUIRES_NEW", "none"),
     ];
     let r4_memo = compute_session_scores(&a4_memo, &weights, None, None, None, None, "", &th);
@@ -2718,7 +3038,10 @@ async fn test_wp03_assessment_readiness_and_evidence_quality() {
     let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
     bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
     let app = build_app(pool, Path::new("static"));
-    let admin = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let admin = format!(
+        "Bearer {}",
+        login_token(&app, "admin@acme.dev", "Admin123!").await
+    );
 
     let c_resp = app
         .clone()
@@ -2728,12 +3051,16 @@ async fn test_wp03_assessment_readiness_and_evidence_quality() {
                 .uri("/api/candidates")
                 .header("content-type", "application/json")
                 .header("authorization", &admin)
-                .body(Body::from(json!({"display_name": "Readiness Candidate", "target_role": "senior"}).to_string()))
+                .body(Body::from(
+                    json!({"display_name": "Readiness Candidate", "target_role": "senior"})
+                        .to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand: Value =
+        serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let cand_id = cand["id"].as_str().unwrap();
 
     let s_resp = app
@@ -2756,7 +3083,8 @@ async fn test_wp03_assessment_readiness_and_evidence_quality() {
         )
         .await
         .unwrap();
-    let sess: Value = serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sess: Value =
+        serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let sid = sess["session"]["id"].as_str().unwrap();
 
     let rep_resp = app
@@ -2771,8 +3099,12 @@ async fn test_wp03_assessment_readiness_and_evidence_quality() {
         .await
         .unwrap();
     assert_eq!(rep_resp.status(), StatusCode::OK);
-    let rep: Value = serde_json::from_slice(&rep_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(rep["scores"]["assessment_readiness"]["status"], "Insufficient Evidence");
+    let rep: Value =
+        serde_json::from_slice(&rep_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(
+        rep["scores"]["assessment_readiness"]["status"],
+        "Insufficient Evidence"
+    );
     assert!(rep["scores"]["assessment_readiness"]["coverage_pct"].is_null());
 
     let md_resp = app
@@ -2786,8 +3118,20 @@ async fn test_wp03_assessment_readiness_and_evidence_quality() {
         )
         .await
         .unwrap();
-    let md_text = String::from_utf8(md_resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    assert!(md_text.starts_with('\u{FEFF}'), "Markdown export must start with UTF-8 BOM for Arabic/Windows compatibility");
+    let md_text = String::from_utf8(
+        md_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        md_text.starts_with('\u{FEFF}'),
+        "Markdown export must start with UTF-8 BOM for Arabic/Windows compatibility"
+    );
     assert!(md_text.contains("Assessment Readiness"));
     assert!(md_text.contains("Not reported (Insufficient Evidence)"));
 
@@ -2802,9 +3146,27 @@ async fn test_wp03_assessment_readiness_and_evidence_quality() {
         )
         .await
         .unwrap();
-    let csv_text = String::from_utf8(csv_resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    assert!(csv_text.starts_with('\u{FEFF}'), "Question bank CSV export must start with UTF-8 BOM for Excel Arabic support");
-    assert!(csv_text.contains("تصمم") || csv_text.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)), "CSV export must preserve intact Arabic UTF-8 characters");
+    let csv_text = String::from_utf8(
+        csv_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        csv_text.starts_with('\u{FEFF}'),
+        "Question bank CSV export must start with UTF-8 BOM for Excel Arabic support"
+    );
+    assert!(
+        csv_text.contains("تصمم")
+            || csv_text
+                .chars()
+                .any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)),
+        "CSV export must preserve intact Arabic UTF-8 characters"
+    );
 
     let html_resp = app
         .clone()
@@ -2817,10 +3179,18 @@ async fn test_wp03_assessment_readiness_and_evidence_quality() {
         )
         .await
         .unwrap();
-    let html_text = String::from_utf8(html_resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let html_text = String::from_utf8(
+        html_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
     assert!(html_text.contains("جاهزية التقييم"));
 }
-
 
 #[tokio::test]
 async fn test_wp04_interview_time_management_persistence_overrun_and_per_question() {
@@ -2828,7 +3198,10 @@ async fn test_wp04_interview_time_management_persistence_overrun_and_per_questio
     bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
     let app = build_app(pool, Path::new("static"));
 
-    let admin = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let admin = format!(
+        "Bearer {}",
+        login_token(&app, "admin@acme.dev", "Admin123!").await
+    );
 
     // Register a second tenant to verify cross-tenant timer isolation
     let reg_b = app
@@ -2852,7 +3225,8 @@ async fn test_wp04_interview_time_management_persistence_overrun_and_per_questio
         )
         .await
         .unwrap();
-    let reg_b_json: Value = serde_json::from_slice(&reg_b.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let reg_b_json: Value =
+        serde_json::from_slice(&reg_b.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let tenant_b = format!("Bearer {}", reg_b_json["token"].as_str().unwrap());
 
     // 1. Create candidate and start a 30-minute (1800s) session
@@ -2864,12 +3238,15 @@ async fn test_wp04_interview_time_management_persistence_overrun_and_per_questio
                 .uri("/api/candidates")
                 .header("content-type", "application/json")
                 .header("authorization", &admin)
-                .body(Body::from(json!({"display_name": "Timer Candidate", "target_role": "senior"}).to_string()))
+                .body(Body::from(
+                    json!({"display_name": "Timer Candidate", "target_role": "senior"}).to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand: Value =
+        serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let cand_id = cand["id"].as_str().unwrap();
 
     let s_resp = app
@@ -2895,9 +3272,12 @@ async fn test_wp04_interview_time_management_persistence_overrun_and_per_questio
         .await
         .unwrap();
     assert_eq!(s_resp.status(), StatusCode::OK);
-    let sess: Value = serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sess: Value =
+        serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let sid = sess["session"]["id"].as_str().unwrap();
-    let sq_id = sess["questions"][0]["session_question_id"].as_str().unwrap();
+    let sq_id = sess["questions"][0]["session_question_id"]
+        .as_str()
+        .unwrap();
 
     // 2. Persist approaching-budget + paused state + per-question time (1560s elapsed = 240s remaining)
     let t1_resp = app
@@ -2922,7 +3302,8 @@ async fn test_wp04_interview_time_management_persistence_overrun_and_per_questio
         .await
         .unwrap();
     assert_eq!(t1_resp.status(), StatusCode::OK);
-    let t1: Value = serde_json::from_slice(&t1_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let t1: Value =
+        serde_json::from_slice(&t1_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(t1["budget_sec"], 1800);
     assert_eq!(t1["remaining_sec"], 240);
     assert_eq!(t1["overrun_sec"], 0);
@@ -2943,7 +3324,9 @@ async fn test_wp04_interview_time_management_persistence_overrun_and_per_questio
         .await
         .unwrap();
     assert_eq!(reload_resp.status(), StatusCode::OK);
-    let reloaded: Value = serde_json::from_slice(&reload_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let reloaded: Value =
+        serde_json::from_slice(&reload_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(reloaded["session"]["elapsed_sec"], 1560);
     assert_eq!(reloaded["session"]["timer_paused"], true);
     assert_eq!(reloaded["session"]["remaining_sec"], 240);
@@ -2974,11 +3357,15 @@ async fn test_wp04_interview_time_management_persistence_overrun_and_per_questio
         .await
         .unwrap();
     assert_eq!(t2_resp.status(), StatusCode::OK);
-    let t2: Value = serde_json::from_slice(&t2_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let t2: Value =
+        serde_json::from_slice(&t2_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(t2["remaining_sec"], 0);
     assert_eq!(t2["overrun_sec"], 150);
     assert_eq!(t2["warning_level"], "overrun");
-    assert_eq!(t2["status"], "active", "Timer expiration must NEVER auto-complete the interview");
+    assert_eq!(
+        t2["status"], "active",
+        "Timer expiration must NEVER auto-complete the interview"
+    );
 
     let after_overrun = app
         .clone()
@@ -2991,9 +3378,20 @@ async fn test_wp04_interview_time_management_persistence_overrun_and_per_questio
         )
         .await
         .unwrap();
-    let ao: Value = serde_json::from_slice(&after_overrun.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let ao: Value = serde_json::from_slice(
+        &after_overrun
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
     assert_eq!(ao["session"]["status"], "active");
-    assert!(ao["questions"][0]["evaluation"].is_null(), "Timer expiration must NEVER auto-submit an answer");
+    assert!(
+        ao["questions"][0]["evaluation"].is_null(),
+        "Timer expiration must NEVER auto-submit an answer"
+    );
     assert_eq!(ao["questions"][0]["time_spent_sec"], 420);
 
     // 5. Cross-tenant timer update must be rejected (404)
@@ -3005,7 +3403,9 @@ async fn test_wp04_interview_time_management_persistence_overrun_and_per_questio
                 .uri(format!("/api/sessions/{sid}/timer"))
                 .header("content-type", "application/json")
                 .header("authorization", &tenant_b)
-                .body(Body::from(json!({"elapsed_sec": 10, "timer_paused": true}).to_string()))
+                .body(Body::from(
+                    json!({"elapsed_sec": 10, "timer_paused": true}).to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -3013,14 +3413,16 @@ async fn test_wp04_interview_time_management_persistence_overrun_and_per_questio
     assert_eq!(cross_t.status(), StatusCode::NOT_FOUND);
 }
 
-
 #[tokio::test]
 async fn test_wp05_evidence_based_candidate_comparison_and_rubric_warnings() {
     let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
     bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
     let app = build_app(pool, Path::new("static"));
 
-    let admin = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let admin = format!(
+        "Bearer {}",
+        login_token(&app, "admin@acme.dev", "Admin123!").await
+    );
 
     // 1. Create two distinct positions (Senior Backend vs Junior Backend)
     let p1_resp = app
@@ -3044,7 +3446,8 @@ async fn test_wp05_evidence_based_candidate_comparison_and_rubric_warnings() {
         )
         .await
         .unwrap();
-    let p1: Value = serde_json::from_slice(&p1_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let p1: Value =
+        serde_json::from_slice(&p1_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let p1_id = p1["id"].as_str().unwrap().to_string();
 
     let p2_resp = app
@@ -3068,7 +3471,8 @@ async fn test_wp05_evidence_based_candidate_comparison_and_rubric_warnings() {
         )
         .await
         .unwrap();
-    let p2: Value = serde_json::from_slice(&p2_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let p2: Value =
+        serde_json::from_slice(&p2_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let p2_id = p2["id"].as_str().unwrap().to_string();
 
     // 2. Create 2 candidates on Position 1 (Senior) and 1 candidate on Position 2 (Junior)
@@ -3091,15 +3495,19 @@ async fn test_wp05_evidence_based_candidate_comparison_and_rubric_warnings() {
                 .uri("/api/candidates")
                 .header("content-type", "application/json")
                 .header("authorization", &admin)
-                .body(Body::from(mk_cand("Nadia S.", "senior", &p1_id, vec!["Java 21", "Kafka"]).to_string()))
+                .body(Body::from(
+                    mk_cand("Nadia S.", "senior", &p1_id, vec!["Java 21", "Kafka"]).to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    let c1_id = serde_json::from_slice::<Value>(&c1_resp.into_body().collect().await.unwrap().to_bytes()).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let c1_id =
+        serde_json::from_slice::<Value>(&c1_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
     let c2_resp = app
         .clone()
@@ -3109,15 +3517,19 @@ async fn test_wp05_evidence_based_candidate_comparison_and_rubric_warnings() {
                 .uri("/api/candidates")
                 .header("content-type", "application/json")
                 .header("authorization", &admin)
-                .body(Body::from(mk_cand("Omar K.", "senior", &p1_id, vec!["Java 17", "Spring"]).to_string()))
+                .body(Body::from(
+                    mk_cand("Omar K.", "senior", &p1_id, vec!["Java 17", "Spring"]).to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    let _c2_id = serde_json::from_slice::<Value>(&c2_resp.into_body().collect().await.unwrap().to_bytes()).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let _c2_id =
+        serde_json::from_slice::<Value>(&c2_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
     let c3_resp = app
         .clone()
@@ -3127,21 +3539,37 @@ async fn test_wp05_evidence_based_candidate_comparison_and_rubric_warnings() {
                 .uri("/api/candidates")
                 .header("content-type", "application/json")
                 .header("authorization", &admin)
-                .body(Body::from(mk_cand("Youssef J.", "junior", &p2_id, vec!["Java"]).to_string()))
+                .body(Body::from(
+                    mk_cand("Youssef J.", "junior", &p2_id, vec!["Java"]).to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    let c3_id = serde_json::from_slice::<Value>(&c3_resp.into_body().collect().await.unwrap().to_bytes()).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let c3_id =
+        serde_json::from_slice::<Value>(&c3_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
     // 3. Conduct an interview for Nadia (senior, combined) with a recorded human note & decision,
     //    and for Youssef (junior, theory)
     for (cid, role, mode, note, rec) in [
-        (&c1_id, "senior", "combined", "Explained outbox & idempotency clearly", "HIRE"),
-        (&c3_id, "junior", "theory", "Understood basics of JVM heap", "LEAN_HIRE"),
+        (
+            &c1_id,
+            "senior",
+            "combined",
+            "Explained outbox & idempotency clearly",
+            "HIRE",
+        ),
+        (
+            &c3_id,
+            "junior",
+            "theory",
+            "Understood basics of JVM heap",
+            "LEAN_HIRE",
+        ),
     ] {
         let s_resp = app
             .clone()
@@ -3165,9 +3593,13 @@ async fn test_wp05_evidence_based_candidate_comparison_and_rubric_warnings() {
             )
             .await
             .unwrap();
-        let sess: Value = serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let sess: Value =
+            serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
         let sid = sess["session"]["id"].as_str().unwrap();
-        let sq_id = sess["questions"][0]["session_question_id"].as_str().unwrap();
+        let sq_id = sess["questions"][0]["session_question_id"]
+            .as_str()
+            .unwrap();
 
         let _ = app
             .clone()
@@ -3224,13 +3656,28 @@ async fn test_wp05_evidence_based_candidate_comparison_and_rubric_warnings() {
         .await
         .unwrap();
     assert_eq!(same_pos_resp.status(), StatusCode::OK);
-    let sp: Value = serde_json::from_slice(&same_pos_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sp: Value = serde_json::from_slice(
+        &same_pos_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
     assert_eq!(sp["ranking_policy"], "evidence_based_no_single_score_rank");
     let sp_cands = sp["candidates"].as_array().unwrap();
-    assert_eq!(sp_cands.len(), 2, "Same-position filter must only include candidates for that position");
+    assert_eq!(
+        sp_cands.len(),
+        2,
+        "Same-position filter must only include candidates for that position"
+    );
     assert!(sp_cands.iter().all(|c| c["position_id"] == p1_id));
 
-    let nadia = sp_cands.iter().find(|c| c["candidate_id"] == c1_id).unwrap();
+    let nadia = sp_cands
+        .iter()
+        .find(|c| c["candidate_id"] == c1_id)
+        .unwrap();
     // Verify 4-way separation: resume_claims, ai_and_system_guidance, demonstrated_evidence, human_decisions
     assert_eq!(nadia["resume_claims"]["skills"][0], "Java 21");
     assert!(nadia["ai_and_system_guidance"]["assessment_readiness"]["status"].is_string());
@@ -3259,7 +3706,9 @@ async fn test_wp05_evidence_based_candidate_comparison_and_rubric_warnings() {
         .await
         .unwrap();
     assert_eq!(cross_resp.status(), StatusCode::OK);
-    let cross: Value = serde_json::from_slice(&cross_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cross: Value =
+        serde_json::from_slice(&cross_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(cross["compatibility"]["compatible"], false);
     let warns: Vec<&str> = cross["compatibility"]["warnings"]
         .as_array()
@@ -3268,6 +3717,10 @@ async fn test_wp05_evidence_based_candidate_comparison_and_rubric_warnings() {
         .filter_map(|w| w.as_str())
         .collect();
     assert!(warns.iter().any(|w| w.contains("different job positions")));
-    assert!(warns.iter().any(|w| w.contains("Incompatible target role rubrics")));
-    assert!(warns.iter().any(|w| w.contains("different interview modes")));
+    assert!(warns
+        .iter()
+        .any(|w| w.contains("Incompatible target role rubrics")));
+    assert!(warns
+        .iter()
+        .any(|w| w.contains("different interview modes")));
 }
