@@ -1268,6 +1268,7 @@ async function renderFocusCockpit(sessionId) {
     const detail = await api(`/api/sessions/${sessionId}`);
     state.sessionDetail = detail;
     state.isLiveRunning = detail.session.status === "active";
+    state.timerPaused = Boolean(detail.session.timer_paused);
     applyLocaleAndTheme();
 
     if (state.activeSqIndex < 0 || state.activeSqIndex >= detail.questions.length) {
@@ -1281,21 +1282,97 @@ async function renderFocusCockpit(sessionId) {
   }
 }
 
+function computeClientTimerMetrics(elapsedSec, budgetMin) {
+  const elapsed = Math.max(0, Number(elapsedSec || 0));
+  const budgetSec = Math.max(1, Number(budgetMin || 60)) * 60;
+  const remainingSec = Math.max(0, budgetSec - elapsed);
+  const overrunSec = Math.max(0, elapsed - budgetSec);
+  const warningLevel =
+    overrunSec > 0
+      ? "overrun"
+      : remainingSec <= 300 || remainingSec * 100 <= budgetSec * 15
+        ? "approaching"
+        : "ok";
+  return { elapsed, budgetSec, remainingSec, overrunSec, warningLevel };
+}
+
+function formatTimerChipHtml(s, paused) {
+  const m = computeClientTimerMetrics(s.elapsed_sec, s.time_budget_min);
+  const prefix = paused ? "⏸ " : "";
+  if (m.overrunSec > 0) {
+    return `${prefix}${fmtClock(m.elapsed)} / ${s.time_budget_min}:00 · +${fmtClock(m.overrunSec)}`;
+  }
+  return `${prefix}${fmtClock(m.elapsed)} / ${s.time_budget_min}:00 · -${fmtClock(m.remainingSec)}`;
+}
+
+function applyTimerChipStyle(el, warningLevel) {
+  if (!el) return;
+  if (warningLevel === "overrun") {
+    el.style.borderColor = "var(--rose)";
+    el.style.color = "var(--rose)";
+    el.style.background = "rgba(244,63,94,0.12)";
+  } else if (warningLevel === "approaching") {
+    el.style.borderColor = "var(--amber)";
+    el.style.color = "var(--amber)";
+    el.style.background = "rgba(245,158,11,0.12)";
+  } else {
+    el.style.borderColor = "";
+    el.style.color = "";
+    el.style.background = "";
+  }
+}
+
+async function persistSessionTimer() {
+  if (!state.sessionDetail || state.sessionDetail.session.status === "completed") return;
+  const s = state.sessionDetail.session;
+  const curSq = state.sessionDetail.questions?.[state.activeSqIndex];
+  try {
+    await api(`/api/sessions/${s.id}/timer`, {
+      method: "PUT",
+      body: JSON.stringify({
+        elapsed_sec: s.elapsed_sec || 0,
+        timer_paused: Boolean(state.timerPaused),
+        active_sq_id: curSq ? curSq.session_question_id : null,
+        active_sq_time_spent_sec: curSq ? (curSq.time_spent_sec || 0) : null,
+      }),
+    });
+  } catch {
+    // Non-blocking background sync; interviewer never interrupted
+  }
+}
+
 function startSessionTimer() {
   clearInterval(state.timerHandle);
   if (!state.sessionDetail || state.sessionDetail.session.status === "completed") return;
+  let tickCount = 0;
   state.timerHandle = setInterval(() => {
     if (!state.sessionDetail || state.timerPaused) return;
-    state.sessionDetail.session.elapsed_sec = (state.sessionDetail.session.elapsed_sec || 0) + 1;
+    const s = state.sessionDetail.session;
+    s.elapsed_sec = (s.elapsed_sec || 0) + 1;
+    const curSq = state.sessionDetail.questions?.[state.activeSqIndex];
+    if (curSq) {
+      curSq.time_spent_sec = (curSq.time_spent_sec || 0) + 1;
+    }
+    const m = computeClientTimerMetrics(s.elapsed_sec, s.time_budget_min);
     const el = document.getElementById("liveTimerChip");
     if (el) {
-      el.textContent = `${fmtClock(state.sessionDetail.session.elapsed_sec)} / ${state.sessionDetail.session.time_budget_min}:00`;
+      el.textContent = formatTimerChipHtml(s, state.timerPaused);
+      applyTimerChipStyle(el, m.warningLevel);
+    }
+    const qEl = document.getElementById("liveQuestionTimerChip");
+    if (qEl && curSq) {
+      qEl.textContent = `Q ${fmtClock(curSq.time_spent_sec || 0)}`;
+    }
+    tickCount += 1;
+    if (tickCount % 15 === 0) {
+      persistSessionTimer();
     }
   }, 1000);
 }
 
 window.togglePauseTimer = function () {
   state.timerPaused = !state.timerPaused;
+  persistSessionTimer();
   paintFocusCockpit();
   toast(state.timerPaused ? (isArUi() ? "تم إيقاف المؤقت مؤقتاً" : "Timer paused") : (isArUi() ? "استئناف المؤقت" : "Timer resumed"));
 };
@@ -1636,9 +1713,27 @@ function paintFocusCockpit() {
           <button class="btn btn-sm btn-ghost" onclick="navigate('today')" title="Exit to Today">← ${ar ? "خروج" : "Today"}</button>
           <strong style="font-size:15.5px;">${esc(s.candidate_name)}</strong>
           <span class="badge badge-level">${esc(s.target_role.toUpperCase())}</span>
-          <span class="timer-chip" id="liveTimerChip" style="cursor:pointer;" onclick="togglePauseTimer()" title="Click to Pause / Resume Timer">
-            ${state.timerPaused ? "⏸ " : ""}${fmtClock(s.elapsed_sec)} / ${s.time_budget_min}:00
-          </span>
+          ${(() => {
+            const tm = computeClientTimerMetrics(s.elapsed_sec, s.time_budget_min);
+            const tStyle =
+              tm.warningLevel === "overrun"
+                ? "cursor:pointer;border-color:var(--rose);color:var(--rose);background:rgba(244,63,94,0.12);"
+                : tm.warningLevel === "approaching"
+                  ? "cursor:pointer;border-color:var(--amber);color:var(--amber);background:rgba(245,158,11,0.12);"
+                  : "cursor:pointer;";
+            const tTitle =
+              tm.warningLevel === "overrun"
+                ? (ar ? "تجاوز الوقت المخطط — انقر للإيقاف/الاستئناف (لن يتم الإغلاق تلقائياً)" : "Over time budget — click to Pause/Resume (interviewer retains control)")
+                : tm.warningLevel === "approaching"
+                  ? (ar ? "اقترب انتهاء الوقت المخطط — انقر للإيقاف/الاستئناف" : "Approaching time budget — click to Pause/Resume")
+                  : (ar ? "انقر للإيقاف المؤقت أو الاستئناف" : "Click to Pause / Resume Timer");
+            return `
+              <span class="timer-chip ltr-num" id="liveTimerChip" style="${tStyle}" onclick="togglePauseTimer()" title="${esc(tTitle)}">
+                ${esc(formatTimerChipHtml(s, state.timerPaused))}
+              </span>
+              ${curSq ? `<span class="badge badge-draft ltr-num" id="liveQuestionTimerChip" title="${ar ? "الوقت المستغرق في السؤال الحالي" : "Elapsed time on current question"}">Q ${fmtClock(curSq.time_spent_sec || 0)}</span>` : ""}
+            `;
+          })()}
 
           <!-- Topics Dropdown with Progress & Per-Topic Mean -->
           <div class="menu-wrap">

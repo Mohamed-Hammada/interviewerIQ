@@ -2820,3 +2820,195 @@ async fn test_wp03_assessment_readiness_and_evidence_quality() {
     let html_text = String::from_utf8(html_resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert!(html_text.contains("جاهزية التقييم"));
 }
+
+
+#[tokio::test]
+async fn test_wp04_interview_time_management_persistence_overrun_and_per_question() {
+    let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
+    bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
+    let app = build_app(pool, Path::new("static"));
+
+    let admin = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+
+    // Register a second tenant to verify cross-tenant timer isolation
+    let reg_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/register")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "company_name": "TimerCorp",
+                        "plan": "pro",
+                        "admin_name": "Timer Admin",
+                        "email": "admin@timercorp.io",
+                        "password": "Password123!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let reg_b_json: Value = serde_json::from_slice(&reg_b.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let tenant_b = format!("Bearer {}", reg_b_json["token"].as_str().unwrap());
+
+    // 1. Create candidate and start a 30-minute (1800s) session
+    let c_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(json!({"display_name": "Timer Candidate", "target_role": "senior"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand_id = cand["id"].as_str().unwrap();
+
+    let s_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sessions")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(
+                    json!({
+                        "candidate_id": cand_id,
+                        "target_role": "senior",
+                        "time_budget_min": 30,
+                        "topic_slugs": ["java-core", "spring"],
+                        "sample_question_ids": ["JAVA-CONC-L3-04"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(s_resp.status(), StatusCode::OK);
+    let sess: Value = serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sid = sess["session"]["id"].as_str().unwrap();
+    let sq_id = sess["questions"][0]["session_question_id"].as_str().unwrap();
+
+    // 2. Persist approaching-budget + paused state + per-question time (1560s elapsed = 240s remaining)
+    let t1_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/sessions/{sid}/timer"))
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(
+                    json!({
+                        "elapsed_sec": 1560,
+                        "timer_paused": true,
+                        "active_sq_id": sq_id,
+                        "active_sq_time_spent_sec": 240
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(t1_resp.status(), StatusCode::OK);
+    let t1: Value = serde_json::from_slice(&t1_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(t1["budget_sec"], 1800);
+    assert_eq!(t1["remaining_sec"], 240);
+    assert_eq!(t1["overrun_sec"], 0);
+    assert_eq!(t1["warning_level"], "approaching");
+    assert_eq!(t1["timer_paused"], true);
+    assert_eq!(t1["active_sq_time_spent_sec"], 240);
+
+    // 3. Simulate browser refresh / reopening session via GET /api/sessions/:id -> exact timing restored
+    let reload_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/sessions/{sid}"))
+                .header("authorization", &admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reload_resp.status(), StatusCode::OK);
+    let reloaded: Value = serde_json::from_slice(&reload_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(reloaded["session"]["elapsed_sec"], 1560);
+    assert_eq!(reloaded["session"]["timer_paused"], true);
+    assert_eq!(reloaded["session"]["remaining_sec"], 240);
+    assert_eq!(reloaded["session"]["overrun_sec"], 0);
+    assert_eq!(reloaded["session"]["warning_level"], "approaching");
+    assert_eq!(reloaded["questions"][0]["time_spent_sec"], 240);
+
+    // 4. Advance into overrun (1950s = +150s over budget) -> warning_level="overrun", NEVER auto-submits or completes!
+    let t2_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/sessions/{sid}/timer"))
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(
+                    json!({
+                        "elapsed_sec": 1950,
+                        "timer_paused": false,
+                        "active_sq_id": sq_id,
+                        "active_sq_time_spent_sec": 420
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(t2_resp.status(), StatusCode::OK);
+    let t2: Value = serde_json::from_slice(&t2_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(t2["remaining_sec"], 0);
+    assert_eq!(t2["overrun_sec"], 150);
+    assert_eq!(t2["warning_level"], "overrun");
+    assert_eq!(t2["status"], "active", "Timer expiration must NEVER auto-complete the interview");
+
+    let after_overrun = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/sessions/{sid}"))
+                .header("authorization", &admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let ao: Value = serde_json::from_slice(&after_overrun.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(ao["session"]["status"], "active");
+    assert!(ao["questions"][0]["evaluation"].is_null(), "Timer expiration must NEVER auto-submit an answer");
+    assert_eq!(ao["questions"][0]["time_spent_sec"], 420);
+
+    // 5. Cross-tenant timer update must be rejected (404)
+    let cross_t = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/sessions/{sid}/timer"))
+                .header("content-type", "application/json")
+                .header("authorization", &tenant_b)
+                .body(Body::from(json!({"elapsed_sec": 10, "timer_paused": true}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_t.status(), StatusCode::NOT_FOUND);
+}

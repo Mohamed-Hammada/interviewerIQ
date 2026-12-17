@@ -429,6 +429,19 @@ pub struct SaveSessionWrapupReq {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateSessionTimerReq {
+    pub elapsed_sec: i32,
+    #[serde(default)]
+    pub timer_paused: bool,
+    #[serde(default)]
+    pub active_sq_id: Option<String>,
+    #[serde(default)]
+    pub active_sq_time_spent_sec: Option<i32>,
+    #[serde(default)]
+    pub time_budget_min: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SaveBusinessAssessmentReq {
     pub domain_slug: String,
     pub project_name: String,

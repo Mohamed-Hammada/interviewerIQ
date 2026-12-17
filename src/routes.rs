@@ -100,6 +100,7 @@ pub fn api_router(pool: DbPool) -> Router {
         .route("/api/sessions/:id/business", get(get_business_assessment).put(save_business_assessment))
         .route("/api/sessions/:id/sysdesign", get(get_sysdesign_assessment).put(save_sysdesign_assessment))
         .route("/api/sessions/:id/wrapup", put(save_session_wrapup))
+        .route("/api/sessions/:id/timer", put(update_session_timer))
         .route("/api/sessions/:id/report", get(get_session_report))
         .route("/api/sessions/:id/export", get(export_session_report))
         .route("/api/settings", get(get_settings).put(update_settings))
@@ -2318,6 +2319,21 @@ async fn get_session_detail(
     Ok(Json(detail))
 }
 
+fn compute_timer_metrics(elapsed_sec: i32, time_budget_min: i32) -> (i32, i32, i32, &'static str) {
+    let elapsed = elapsed_sec.max(0);
+    let budget_sec = time_budget_min.max(1) * 60;
+    let remaining_sec = (budget_sec - elapsed).max(0);
+    let overrun_sec = (elapsed - budget_sec).max(0);
+    let warning_level = if overrun_sec > 0 {
+        "overrun"
+    } else if remaining_sec <= 300 || (remaining_sec * 100 <= budget_sec * 15) {
+        "approaching"
+    } else {
+        "ok"
+    };
+    (budget_sec, remaining_sec, overrun_sec, warning_level)
+}
+
 fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value> {
     let header = conn
         .query_row(
@@ -2325,7 +2341,8 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
                     s.time_budget_min, s.elapsed_sec, s.feeling_score, s.final_recommendation,
                     s.final_rationale, s.started_at, s.completed_at,
                     COALESCE(i.display_name, 'Interviewer'), COALESCE(co.name, 'Acme Engineering'), s.interviewer_id,
-                    s.interview_mode, s.scheduled_at, s.meeting_link
+                    s.interview_mode, s.scheduled_at, s.meeting_link,
+                    COALESCE(s.timer_paused, 0), COALESCE(s.timer_updated_at, '')
              FROM interview_session s
              JOIN candidate c ON c.id = s.candidate_id
              LEFT JOIN interviewer i ON i.id = s.interviewer_id
@@ -2333,6 +2350,10 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
              WHERE s.id = ?1",
             params![session_id],
             |r| {
+                let time_budget_min = r.get::<_, i32>(6)?;
+                let elapsed_sec = r.get::<_, i32>(7)?;
+                let (budget_sec, remaining_sec, overrun_sec, warning_level) =
+                    compute_timer_metrics(elapsed_sec, time_budget_min);
                 Ok(json!({
                     "id": r.get::<_, String>(0)?,
                     "candidate_id": r.get::<_, String>(1)?,
@@ -2340,8 +2361,14 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
                     "target_role": r.get::<_, String>(3)?,
                     "status": r.get::<_, String>(4)?,
                     "ui_lang": r.get::<_, String>(5)?,
-                    "time_budget_min": r.get::<_, i32>(6)?,
-                    "elapsed_sec": r.get::<_, i32>(7)?,
+                    "time_budget_min": time_budget_min,
+                    "elapsed_sec": elapsed_sec,
+                    "budget_sec": budget_sec,
+                    "remaining_sec": remaining_sec,
+                    "overrun_sec": overrun_sec,
+                    "warning_level": warning_level,
+                    "timer_paused": r.get::<_, i32>(19)? != 0,
+                    "timer_updated_at": r.get::<_, String>(20)?,
                     "feeling_score": r.get::<_, Option<i32>>(8)?,
                     "final_recommendation": r.get::<_, String>(9)?,
                     "final_rationale": r.get::<_, String>(10)?,
@@ -2421,7 +2448,8 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
                 sq.snapshot_json, sq.revealed_steps, sq.step_notes_json, sq.asked_at,
                 ae.id, ae.outcome, ae.score, ae.practical_rating, ae.problem_solving_rating,
                 ae.depth_rating, ae.communication_rating, ae.memorization_flag,
-                ae.twist_asked, ae.twist_passed, ae.hints_used, ae.time_spent_sec, ae.notes
+                ae.twist_asked, ae.twist_passed, ae.hints_used,
+                MAX(COALESCE(sq.time_spent_sec, 0), COALESCE(ae.time_spent_sec, 0)), ae.notes
          FROM session_question sq
          JOIN topic t ON t.id = sq.topic_id
          LEFT JOIN answer_evaluation ae ON ae.session_question_id = sq.id
@@ -2564,6 +2592,7 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
             "revealed_steps": row.9,
             "step_notes": step_notes,
             "asked_at": row.11,
+            "time_spent_sec": row.23.unwrap_or(0),
             "evaluation": eval_obj
         }));
     }
@@ -3291,6 +3320,72 @@ async fn save_session_wrapup(
     )?;
 
     Ok(Json(json!(report)))
+}
+
+async fn update_session_timer(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Path(session_id): Path<String>,
+    Json(req): Json<UpdateSessionTimerReq>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+    ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
+
+    let elapsed_sec = req.elapsed_sec.max(0);
+    let paused_int = if req.timer_paused { 1 } else { 0 };
+    let now = now_iso();
+
+    if let Some(budget_min) = req.time_budget_min {
+        let clamped_budget = budget_min.clamp(5, 240);
+        conn.execute(
+            "UPDATE interview_session
+             SET elapsed_sec = ?1, timer_paused = ?2, timer_updated_at = ?3, time_budget_min = ?4
+             WHERE id = ?5",
+            params![elapsed_sec, paused_int, now, clamped_budget, session_id],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE interview_session
+             SET elapsed_sec = ?1, timer_paused = ?2, timer_updated_at = ?3
+             WHERE id = ?4",
+            params![elapsed_sec, paused_int, now, session_id],
+        )?;
+    }
+
+    let mut active_sq_time_spent_sec: Option<i32> = None;
+    if let (Some(sq_id), Some(sq_sec)) = (req.active_sq_id.as_deref(), req.active_sq_time_spent_sec) {
+        let clamped_sq = sq_sec.max(0);
+        conn.execute(
+            "UPDATE session_question SET time_spent_sec = ?1 WHERE id = ?2 AND session_id = ?3",
+            params![clamped_sq, sq_id, session_id],
+        )?;
+        active_sq_time_spent_sec = Some(clamped_sq);
+    }
+
+    // Never auto-submit or change session status when time expires — interviewer retains full control!
+    let (time_budget_min, status): (i32, String) = conn.query_row(
+        "SELECT time_budget_min, status FROM interview_session WHERE id = ?1",
+        params![session_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let (budget_sec, remaining_sec, overrun_sec, warning_level) =
+        compute_timer_metrics(elapsed_sec, time_budget_min);
+
+    Ok(Json(json!({
+        "session_id": session_id,
+        "status": status,
+        "elapsed_sec": elapsed_sec,
+        "time_budget_min": time_budget_min,
+        "budget_sec": budget_sec,
+        "remaining_sec": remaining_sec,
+        "overrun_sec": overrun_sec,
+        "warning_level": warning_level,
+        "timer_paused": req.timer_paused,
+        "timer_updated_at": now,
+        "active_sq_time_spent_sec": active_sq_time_spent_sec
+    })))
 }
 
 async fn get_session_report(
