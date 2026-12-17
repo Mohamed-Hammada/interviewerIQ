@@ -47,10 +47,12 @@ pub fn api_router(pool: DbPool) -> Router {
         .route("/api/iam/roles", get(iam_roles))
         .route("/api/iam/users", get(iam_list_users).post(iam_create_user))
         .route("/api/iam/users/:id", put(iam_update_user))
+        .route("/api/iam/users/:id/companies", put(iam_set_user_companies))
         .route("/api/iam/audit", get(iam_list_audit))
         .route("/api/companies", get(list_companies).post(create_company))
         .route("/api/interviewers", get(list_interviewers).post(create_interviewer))
         .route("/api/dashboard", get(get_dashboard))
+        .route("/api/dashboard/analytics", get(get_dashboard_analytics))
         .route("/api/topics", get(list_topics).post(create_topic))
         .route("/api/topics/:slug/subtopics", post(create_subtopic))
         .route("/api/templates", get(list_templates))
@@ -138,6 +140,15 @@ async fn auth_login(
         Some(&user_id),
         &format!("Signed in ({})", stored_email),
     );
+    let mut allowed_companies = crate::iam::load_allowed_companies(&conn, &user_id)?;
+    if allowed_companies.is_empty() {
+        allowed_companies.push(crate::iam::CompanyAccessDto {
+            company_id: company_id.clone(),
+            company_name: company_name.clone(),
+            company_plan: company_plan.clone(),
+            role: role.clone(),
+        });
+    }
     let user = crate::iam::AuthUser {
         user_id,
         company_id,
@@ -147,6 +158,7 @@ async fn auth_login(
         email: stored_email,
         permissions: crate::iam::permissions_for_role(&role),
         role,
+        allowed_companies,
     };
     Ok(Json(json!({
         "token": token,
@@ -207,6 +219,11 @@ async fn auth_register(
          VALUES (?1, ?2, ?3, ?4, 'admin', 'both', ?5, 1, ?6)",
         params![user_id, company_id, admin_name, email, pw_hash, now],
     )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO user_company_access (user_id, company_id, role, created_at)
+         VALUES (?1, ?2, 'admin', ?3)",
+        params![user_id, company_id, now],
+    )?;
 
     let (token, expires_at) = crate::iam::issue_session_token(&conn, &user_id, &company_id)?;
     crate::iam::record_audit(
@@ -220,6 +237,12 @@ async fn auth_register(
         Some(&company_id),
         &format!("Created company '{}' ({})", company_name, req.plan),
     );
+    let allowed_companies = vec![crate::iam::CompanyAccessDto {
+        company_id: company_id.clone(),
+        company_name: company_name.clone(),
+        company_plan: req.plan.clone(),
+        role: crate::iam::ROLE_ADMIN.to_string(),
+    }];
     let user = crate::iam::AuthUser {
         user_id,
         company_id,
@@ -229,6 +252,7 @@ async fn auth_register(
         email,
         role: crate::iam::ROLE_ADMIN.to_string(),
         permissions: crate::iam::permissions_for_role(crate::iam::ROLE_ADMIN),
+        allowed_companies,
     };
     Ok(Json(json!({
         "token": token,
@@ -360,6 +384,11 @@ async fn iam_create_user(
         "INSERT INTO interviewer (id, company_id, display_name, email, role, preferred_lang, password_hash, is_active, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 'both', ?6, 1, ?7)",
         params![id, auth.company_id, name, email, role, pw_hash, now],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO user_company_access (user_id, company_id, role, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![id, auth.company_id, role, now],
     )?;
     crate::iam::record_audit(
         &conn,
@@ -517,21 +546,106 @@ async fn list_companies(
 ) -> AppResult<Json<Vec<CompanyDto>>> {
     let conn = pool.conn.lock().unwrap();
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
-    let mut stmt = conn.prepare(
-        "SELECT id, slug, name, plan, created_at FROM company WHERE id = ?1 ORDER BY created_at ASC",
-    )?;
-    let list = stmt
-        .query_map(params![auth.company_id], |r| {
-            Ok(CompanyDto {
-                id: r.get(0)?,
-                slug: r.get(1)?,
-                name: r.get(2)?,
-                plan: r.get(3)?,
-                created_at: r.get(4)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut list = Vec::new();
+    for co in &auth.allowed_companies {
+        if let Ok(dto) = conn.query_row(
+            "SELECT id, slug, name, plan, created_at FROM company WHERE id = ?1",
+            params![co.company_id],
+            |r| {
+                Ok(CompanyDto {
+                    id: r.get(0)?,
+                    slug: r.get(1)?,
+                    name: r.get(2)?,
+                    plan: r.get(3)?,
+                    created_at: r.get(4)?,
+                })
+            },
+        ) {
+            list.push(dto);
+        }
+    }
     Ok(Json(list))
+}
+
+#[derive(Debug, Deserialize)]
+struct SetUserCompaniesReq {
+    company_ids: Vec<String>,
+    #[serde(default = "default_member_role")]
+    role: String,
+}
+fn default_member_role() -> String {
+    "interviewer".into()
+}
+
+async fn iam_set_user_companies(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Path(target_id): Path<String>,
+    Json(req): Json<SetUserCompaniesReq>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_IAM_MANAGE)?;
+
+    let role = req.role.trim().to_lowercase();
+    if !crate::iam::is_valid_role(&role) {
+        return Err(AppError::Validation("Role must be admin, interviewer, or viewer".into()));
+    }
+    let admin_company_ids: Vec<&str> = auth
+        .allowed_companies
+        .iter()
+        .filter(|c| c.role == crate::iam::ROLE_ADMIN)
+        .map(|c| c.company_id.as_str())
+        .collect();
+    if req.company_ids.is_empty() {
+        return Err(AppError::Validation("User must belong to at least one company".into()));
+    }
+    for cid in &req.company_ids {
+        if !admin_company_ids.contains(&cid.as_str()) {
+            return Err(AppError::Forbidden(format!(
+                "You do not have admin access to grant company '{cid}'"
+            )));
+        }
+    }
+    let primary_company: String = conn
+        .query_row(
+            "SELECT company_id FROM interviewer WHERE id = ?1",
+            params![target_id],
+            |r| r.get(0),
+        )
+        .map_err(|_| AppError::NotFound(format!("User {target_id} not found")))?;
+    if !admin_company_ids.contains(&primary_company.as_str()) {
+        return Err(AppError::Forbidden("Cannot modify a user outside your managed companies".into()));
+    }
+
+    // Replace memberships across admin-managed companies
+    for cid in &admin_company_ids {
+        conn.execute(
+            "DELETE FROM user_company_access WHERE user_id = ?1 AND company_id = ?2",
+            params![target_id, cid],
+        )?;
+    }
+    let now = now_iso();
+    for cid in &req.company_ids {
+        conn.execute(
+            "INSERT OR REPLACE INTO user_company_access (user_id, company_id, role, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![target_id, cid, role, now],
+        )?;
+    }
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "USER_COMPANIES_UPDATED",
+        "user",
+        Some(&target_id),
+        &format!("Granted access to {} company workspace(s) with role {}", req.company_ids.len(), role),
+    );
+    let updated = crate::iam::load_allowed_companies(&conn, &target_id)?;
+    Ok(Json(json!({ "user_id": target_id, "allowed_companies": updated })))
 }
 
 async fn create_company(
@@ -546,22 +660,44 @@ async fn create_company(
     if name.is_empty() {
         return Err(AppError::Validation("Company name is required".into()));
     }
-    let slug = if req.slug.trim().is_empty() {
+    let base_slug = if req.slug.trim().is_empty() {
         sanitize_slug(&name)
     } else {
         sanitize_slug(&req.slug)
     };
     let id = new_id();
+    let dup_slug: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM company WHERE slug = ?1",
+        params![base_slug],
+        |r| r.get(0),
+    )?;
+    let slug = if dup_slug > 0 {
+        format!("{}-{}", base_slug, &id[..6])
+    } else {
+        base_slug
+    };
     let now = now_iso();
     conn.execute(
         "INSERT INTO company (id, slug, name, plan, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![id, slug, name, req.plan, now],
     )?;
+    // Grant the creating admin immediate multi-company access to the new workspace
     conn.execute(
-        "INSERT INTO interviewer (id, company_id, display_name, email, role, preferred_lang, created_at)
-         VALUES (?1, ?2, ?3, '', 'admin', 'both', ?4)",
-        params![new_id(), id, format!("{name} Lead Interviewer"), now],
+        "INSERT OR IGNORE INTO user_company_access (user_id, company_id, role, created_at)
+         VALUES (?1, ?2, 'admin', ?3)",
+        params![auth.user_id, id, now],
     )?;
+    crate::iam::record_audit(
+        &conn,
+        &id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "COMPANY_CREATED",
+        "company",
+        Some(&id),
+        &format!("Created company workspace '{}' ({})", name, req.plan),
+    );
     Ok(Json(CompanyDto {
         id,
         slug,
@@ -569,6 +705,296 @@ async fn create_company(
         plan: req.plan,
         created_at: now,
     }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AnalyticsQuery {
+    company_id: Option<String>,
+}
+
+async fn get_dashboard_analytics(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Query(q): Query<AnalyticsQuery>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+
+    let allowed_ids: Vec<String> = auth
+        .allowed_companies
+        .iter()
+        .map(|c| c.company_id.clone())
+        .collect();
+
+    let (scope, selected_company_id, target_ids): (&str, String, Vec<String>) =
+        match q.company_id.as_deref().map(|s| s.trim()) {
+            Some(s) if s.eq_ignore_ascii_case("all") => {
+                ("all", "all".to_string(), allowed_ids.clone())
+            }
+            Some(cid) if !cid.is_empty() => {
+                if !allowed_ids.iter().any(|x| x == cid) {
+                    return Err(AppError::Forbidden(
+                        "You do not have access to this company's analytics".into(),
+                    ));
+                }
+                ("single", cid.to_string(), vec![cid.to_string()])
+            }
+            _ => (
+                "single",
+                auth.company_id.clone(),
+                vec![auth.company_id.clone()],
+            ),
+        };
+
+    let placeholders = (0..target_ids.len())
+        .map(|i| format!("?{}", i + 1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let params_ref: Vec<&dyn rusqlite::ToSql> = target_ids
+        .iter()
+        .map(|s| s as &dyn rusqlite::ToSql)
+        .collect();
+
+    let total_candidates: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM candidate WHERE company_id IN ({placeholders})"),
+        params_ref.as_slice(),
+        |r| r.get(0),
+    )?;
+    let active_sessions: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM interview_session WHERE status = 'active' AND company_id IN ({placeholders})"),
+        params_ref.as_slice(),
+        |r| r.get(0),
+    )?;
+    let completed_sessions: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM interview_session WHERE status = 'completed' AND company_id IN ({placeholders})"),
+        params_ref.as_slice(),
+        |r| r.get(0),
+    )?;
+    let total_sessions = active_sessions + completed_sessions;
+
+    let active_interviewers: i64 = conn.query_row(
+        &format!(
+            "SELECT COUNT(DISTINCT u.id) FROM interviewer u
+             LEFT JOIN user_company_access uca ON uca.user_id = u.id
+             WHERE u.is_active = 1 AND (u.company_id IN ({placeholders}) OR uca.company_id IN ({placeholders}))"
+        ),
+        params_ref.as_slice(),
+        |r| r.get(0),
+    )?;
+
+    let total_questions: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM question WHERE status != 'retired'",
+        [],
+        |r| r.get(0),
+    )?;
+    let reviewed_questions: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM question WHERE status = 'reviewed'",
+        [],
+        |r| r.get(0),
+    )?;
+
+    let avg_technical_score: Option<f64> = conn.query_row(
+        &format!(
+            "SELECT ROUND(AVG(ae.score), 2)
+             FROM answer_evaluation ae
+             JOIN session_question sq ON sq.id = ae.session_question_id
+             JOIN interview_session s ON s.id = sq.session_id
+             WHERE s.company_id IN ({placeholders}) AND UPPER(ae.outcome) != 'NO_ANSWER'"
+        ),
+        params_ref.as_slice(),
+        |r| r.get(0),
+    )?;
+
+    // Decision breakdown
+    let mut dec_counts: BTreeMap<String, i64> = BTreeMap::new();
+    for k in ["STRONG_HIRE", "HIRE", "LEAN_HIRE", "NO_HIRE", "PENDING"] {
+        dec_counts.insert(k.to_string(), 0);
+    }
+    let mut dec_stmt = conn.prepare(&format!(
+        "SELECT CASE WHEN TRIM(final_recommendation) = '' THEN 'PENDING' ELSE UPPER(final_recommendation) END, COUNT(*)
+         FROM interview_session
+         WHERE company_id IN ({placeholders})
+         GROUP BY 1"
+    ))?;
+    let mut decided_total: i64 = 0;
+    let mut hired_total: i64 = 0;
+    for row in dec_stmt.query_map(params_ref.as_slice(), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.flatten() {
+        *dec_counts.entry(row.0.clone()).or_insert(0) += row.1;
+        if row.0 != "PENDING" {
+            decided_total += row.1;
+            if row.0 == "STRONG_HIRE" || row.0 == "HIRE" {
+                hired_total += row.1;
+            }
+        }
+    }
+    let hire_rate_pct = if decided_total > 0 {
+        ((hired_total as f64 / decided_total as f64) * 100.0).round() as i64
+    } else {
+        0
+    };
+
+    // Per-category performance
+    let mut cat_stmt = conn.prepare(&format!(
+        "SELECT t.slug, t.name_en, t.name_ar, COUNT(ae.id), ROUND(AVG(ae.score), 2)
+         FROM answer_evaluation ae
+         JOIN session_question sq ON sq.id = ae.session_question_id
+         JOIN interview_session s ON s.id = sq.session_id
+         JOIN topic t ON t.id = sq.topic_id
+         WHERE s.company_id IN ({placeholders}) AND UPPER(ae.outcome) != 'NO_ANSWER'
+         GROUP BY t.id
+         ORDER BY AVG(ae.score) DESC"
+    ))?;
+    let category_performance: Vec<Value> = cat_stmt
+        .query_map(params_ref.as_slice(), |r| {
+            Ok(json!({
+                "topic_slug": r.get::<_, String>(0)?,
+                "topic_name_en": r.get::<_, String>(1)?,
+                "topic_name_ar": r.get::<_, String>(2)?,
+                "evaluated_count": r.get::<_, i64>(3)?,
+                "avg_score": r.get::<_, f64>(4)?
+            }))
+        })?
+        .flatten()
+        .collect();
+
+    // Interviewer leaderboard
+    let mut iv_stmt = conn.prepare(&format!(
+        "SELECT COALESCE(i.display_name, 'Interviewer'), COALESCE(c.name, 'Company'),
+                COUNT(DISTINCT s.id),
+                SUM(CASE WHEN s.status = 'completed' THEN 1 ELSE 0 END),
+                (SELECT ROUND(AVG(ae2.score), 2)
+                 FROM interview_session s2
+                 JOIN session_question sq2 ON sq2.session_id = s2.id
+                 JOIN answer_evaluation ae2 ON ae2.session_question_id = sq2.id
+                 WHERE s2.interviewer_id = s.interviewer_id AND s2.company_id = s.company_id AND UPPER(ae2.outcome) != 'NO_ANSWER')
+         FROM interview_session s
+         LEFT JOIN interviewer i ON i.id = s.interviewer_id
+         LEFT JOIN company c ON c.id = s.company_id
+         WHERE s.company_id IN ({placeholders})
+         GROUP BY s.interviewer_id, s.company_id
+         ORDER BY COUNT(DISTINCT s.id) DESC
+         LIMIT 10"
+    ))?;
+    let interviewer_leaderboard: Vec<Value> = iv_stmt
+        .query_map(params_ref.as_slice(), |r| {
+            Ok(json!({
+                "interviewer_name": r.get::<_, String>(0)?,
+                "company_name": r.get::<_, String>(1)?,
+                "session_count": r.get::<_, i64>(2)?,
+                "completed_count": r.get::<_, i64>(3)?,
+                "avg_score": r.get::<_, Option<f64>>(4)?
+            }))
+        })?
+        .flatten()
+        .collect();
+
+    // Company breakdown (for all user's allowed companies)
+    let mut company_breakdown = Vec::new();
+    for co in &auth.allowed_companies {
+        let cands: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM candidate WHERE company_id = ?1",
+            params![co.company_id],
+            |r| r.get(0),
+        )?;
+        let act: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM interview_session WHERE company_id = ?1 AND status = 'active'",
+            params![co.company_id],
+            |r| r.get(0),
+        )?;
+        let comp: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM interview_session WHERE company_id = ?1 AND status = 'completed'",
+            params![co.company_id],
+            |r| r.get(0),
+        )?;
+        let avg_s: Option<f64> = conn.query_row(
+            "SELECT ROUND(AVG(ae.score), 2)
+             FROM answer_evaluation ae
+             JOIN session_question sq ON sq.id = ae.session_question_id
+             JOIN interview_session s ON s.id = sq.session_id
+             WHERE s.company_id = ?1 AND UPPER(ae.outcome) != 'NO_ANSWER'",
+            params![co.company_id],
+            |r| r.get(0),
+        )?;
+        let hires: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM interview_session WHERE company_id = ?1 AND UPPER(final_recommendation) IN ('HIRE','STRONG_HIRE')",
+            params![co.company_id],
+            |r| r.get(0),
+        )?;
+        let decided: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM interview_session WHERE company_id = ?1 AND TRIM(final_recommendation) != ''",
+            params![co.company_id],
+            |r| r.get(0),
+        )?;
+        let hr = if decided > 0 { ((hires as f64 / decided as f64) * 100.0).round() as i64 } else { 0 };
+        company_breakdown.push(json!({
+            "company_id": co.company_id,
+            "company_name": co.company_name,
+            "company_plan": co.company_plan,
+            "role": co.role,
+            "candidates": cands,
+            "active_sessions": act,
+            "completed_sessions": comp,
+            "avg_score": avg_s,
+            "hire_rate_pct": hr
+        }));
+    }
+
+    // Recent sessions
+    let mut rec_stmt = conn.prepare(&format!(
+        "SELECT s.id, s.company_id, COALESCE(co.name, 'Company'), c.display_name, s.target_role,
+                s.status, s.final_recommendation, s.started_at,
+                COALESCE(i.display_name, 'Interviewer'),
+                (SELECT COUNT(*) FROM session_question sq WHERE sq.session_id = s.id),
+                (SELECT COUNT(*) FROM session_question sq JOIN answer_evaluation ae ON ae.session_question_id = sq.id WHERE sq.session_id = s.id)
+         FROM interview_session s
+         JOIN candidate c ON c.id = s.candidate_id
+         LEFT JOIN company co ON co.id = s.company_id
+         LEFT JOIN interviewer i ON i.id = s.interviewer_id
+         WHERE s.company_id IN ({placeholders})
+         ORDER BY s.started_at DESC
+         LIMIT 10"
+    ))?;
+    let recent_sessions: Vec<Value> = rec_stmt
+        .query_map(params_ref.as_slice(), |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "company_id": r.get::<_, String>(1)?,
+                "company_name": r.get::<_, String>(2)?,
+                "candidate_name": r.get::<_, String>(3)?,
+                "target_role": r.get::<_, String>(4)?,
+                "status": r.get::<_, String>(5)?,
+                "final_recommendation": r.get::<_, String>(6)?,
+                "started_at": r.get::<_, String>(7)?,
+                "interviewer_name": r.get::<_, String>(8)?,
+                "asked_count": r.get::<_, i64>(9)?,
+                "evaluated_count": r.get::<_, i64>(10)?,
+            }))
+        })?
+        .flatten()
+        .collect();
+
+    Ok(Json(json!({
+        "scope": scope,
+        "selected_company_id": selected_company_id,
+        "multi_company_enabled": auth.allowed_companies.len() > 1,
+        "allowed_companies": auth.allowed_companies,
+        "kpis": {
+            "total_sessions": total_sessions,
+            "active_sessions": active_sessions,
+            "completed_sessions": completed_sessions,
+            "total_candidates": total_candidates,
+            "avg_technical_score": avg_technical_score,
+            "hire_rate_pct": hire_rate_pct,
+            "active_interviewers": active_interviewers,
+            "total_questions": total_questions,
+            "reviewed_questions": reviewed_questions
+        },
+        "decision_breakdown": dec_counts,
+        "category_performance": category_performance,
+        "interviewer_leaderboard": interviewer_leaderboard,
+        "company_breakdown": company_breakdown,
+        "recent_sessions": recent_sessions
+    })))
 }
 
 async fn list_interviewers(

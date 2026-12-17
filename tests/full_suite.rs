@@ -829,3 +829,126 @@ async fn test_iam_rbac_enforcement_user_lifecycle_and_audit_log() {
     assert!(actions.contains(&"USER_CREATED"));
     assert!(actions.contains(&"USER_UPDATED"));
 }
+
+
+#[tokio::test]
+async fn test_multi_company_dashboard_analytics_and_access_control() {
+    let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
+    bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
+    let app = build_app(pool, Path::new("static"));
+
+    let admin_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let viewer_bearer = format!("Bearer {}", login_token(&app, "viewer@acme.dev", "Viewer123!").await);
+
+    // 1. Admin creates 1 candidate in default-company and 1 candidate in orbit-cloud
+    let c1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .header("x-company-id", "default-company")
+                .body(Body::from(json!({"display_name": "Acme Cand", "target_role": "senior"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(c1.status(), StatusCode::OK);
+
+    let c2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .header("x-company-id", "orbit-cloud")
+                .body(Body::from(json!({"display_name": "Orbit Cand", "target_role": "lead"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(c2.status(), StatusCode::OK);
+
+    // 2. Admin queries analytics with company_id=all -> sees 2 candidates across 2 companies
+    let all_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/dashboard/analytics?company_id=all")
+                .header("authorization", &admin_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(all_resp.status(), StatusCode::OK);
+    let all_json: Value = serde_json::from_slice(&all_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(all_json["multi_company_enabled"], true);
+    assert_eq!(all_json["kpis"]["total_candidates"], 2);
+
+    // 3. Admin filters analytics to orbit-cloud -> sees 1 candidate
+    let orbit_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/dashboard/analytics?company_id=orbit-cloud")
+                .header("authorization", &admin_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(orbit_resp.status(), StatusCode::OK);
+    let orbit_json: Value = serde_json::from_slice(&orbit_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(orbit_json["kpis"]["total_candidates"], 1);
+
+    // 4. Single-company Viewer is BLOCKED (403) from filtering orbit-cloud
+    let v_blocked = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/dashboard/analytics?company_id=orbit-cloud")
+                .header("authorization", &viewer_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v_blocked.status(), StatusCode::FORBIDDEN);
+
+    // 5. Admin grants Viewer multi-company access -> Viewer can now filter orbit-cloud (200 OK)!
+    let grant_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/iam/users/acme-viewer/companies")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(json!({"company_ids": ["default-company", "orbit-cloud"], "role": "viewer"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(grant_resp.status(), StatusCode::OK);
+
+    let v_allowed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/dashboard/analytics?company_id=orbit-cloud")
+                .header("authorization", &viewer_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v_allowed.status(), StatusCode::OK);
+    let v_json: Value = serde_json::from_slice(&v_allowed.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(v_json["multi_company_enabled"], true);
+    assert_eq!(v_json["kpis"]["total_candidates"], 1);
+}

@@ -9,8 +9,10 @@ const state = {
   theme: localStorage.getItem("iq_theme") || "dark",
   token: localStorage.getItem("iq_auth_token") || null,
   user: null,
+  activeCompanyId: localStorage.getItem("iq_active_company_id") || null,
+  dashboardCompanyFilter: "all",
   settingsTab: "thresholds", // thresholds | iam
-  currentView: "today",
+  currentView: "dashboard",
   activeSessionId: localStorage.getItem("iq_active_session") || null,
   isLiveRunning: false,
   timerPaused: false,
@@ -78,6 +80,9 @@ async function api(path, opts = {}) {
   const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
   if (state.token && !opts.noAuth) {
     headers["Authorization"] = `Bearer ${state.token}`;
+  }
+  if (state.activeCompanyId && state.activeCompanyId !== "all" && !opts.noAuth) {
+    headers["X-Company-Id"] = state.activeCompanyId;
   }
   const res = await fetch(path, Object.assign({}, opts, { headers }));
   if (res.status === 401 && !opts.noAuth) {
@@ -148,6 +153,8 @@ function renderIamIdentityCard() {
   const nameEl = document.getElementById("iamUserName");
   const emailEl = document.getElementById("iamUserEmail");
   const iamBtn = document.getElementById("btnQuickIam");
+  const swWrap = document.getElementById("companySwitcherWrap");
+  const swSel = document.getElementById("activeCompanySelect");
   if (!state.user) return;
   if (coEl) coEl.textContent = `🏢 ${state.user.company_name}`;
   if (roleEl) {
@@ -157,7 +164,84 @@ function renderIamIdentityCard() {
   if (nameEl) nameEl.textContent = state.user.name;
   if (emailEl) emailEl.textContent = state.user.email;
   if (iamBtn) iamBtn.style.display = can("iam:manage") ? "inline-flex" : "none";
+
+  const allowed = state.user.allowed_companies || [];
+  if (swWrap && swSel) {
+    if (allowed.length > 1) {
+      swWrap.classList.remove("hidden");
+      swSel.innerHTML = allowed
+        .map(
+          (c) =>
+            `<option value="${esc(c.company_id)}" ${c.company_id === state.user.company_id ? "selected" : ""}>🏢 ${esc(c.company_name)} (${esc(c.role)})</option>`
+        )
+        .join("");
+    } else {
+      swWrap.classList.add("hidden");
+    }
+  }
 }
+
+window.switchActiveCompany = async function (companyId) {
+  state.activeCompanyId = companyId;
+  localStorage.setItem("iq_active_company_id", companyId);
+  try {
+    const res = await api("/api/auth/me");
+    state.user = res.user;
+    state.activeSessionId = null;
+    state.isLiveRunning = false;
+    state.selectedCandidateId = null;
+    state.selectedReportSessionId = null;
+    if (state.dashboardCompanyFilter !== "all") {
+      state.dashboardCompanyFilter = companyId;
+    }
+    renderIamIdentityCard();
+    applyLocaleAndTheme();
+    toast(`Switched workspace to ${state.user.company_name} ✓`);
+    navigate(state.currentView);
+  } catch (err) {
+    toast(err.message);
+  }
+};
+
+window.openCreateCompanyModal = function () {
+  openModal(
+    "Create New Company Workspace",
+    `
+    <div class="form-group">
+      <label class="form-label">Company Name</label>
+      <input class="input" id="newDashCoName" placeholder="e.g. Quantum Pay" />
+    </div>
+    <div class="form-group">
+      <label class="form-label">Plan</label>
+      <select class="select" id="newDashCoPlan">
+        <option value="pro">Pro</option>
+        <option value="enterprise">Enterprise</option>
+        <option value="starter">Starter</option>
+      </select>
+    </div>
+    <button class="btn btn-primary" id="newDashCoSubmit">Create Workspace</button>
+    `
+  );
+  document.getElementById("newDashCoSubmit").addEventListener("click", async () => {
+    try {
+      const created = await api("/api/companies", {
+        method: "POST",
+        body: JSON.stringify({
+          name: document.getElementById("newDashCoName").value.trim(),
+          plan: document.getElementById("newDashCoPlan").value,
+        }),
+      });
+      const me = await api("/api/auth/me");
+      state.user = me.user;
+      renderIamIdentityCard();
+      closeModal();
+      toast(`Created workspace "${created.name}" ✓`);
+      navigate("dashboard");
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+};
 
 function showAuthOverlay(errMsg) {
   document.body.classList.remove("zen-interview");
@@ -237,7 +321,10 @@ window.submitRegister = async function (e) {
 async function completeAuthSuccess(res) {
   state.token = res.token;
   state.user = res.user;
+  state.activeCompanyId = res.user.company_id;
+  state.dashboardCompanyFilter = (res.user.allowed_companies || []).length > 1 ? "all" : res.user.company_id;
   localStorage.setItem("iq_auth_token", res.token);
+  localStorage.setItem("iq_active_company_id", res.user.company_id);
   state.activeSessionId = null;
   state.isLiveRunning = false;
   state.selectedCandidateId = null;
@@ -246,7 +333,7 @@ async function completeAuthSuccess(res) {
   hideAuthOverlay();
   await bootstrapReferenceData();
   applyLocaleAndTheme();
-  navigate("today");
+  navigate("dashboard");
 }
 
 window.signOut = async function () {
@@ -255,11 +342,13 @@ window.signOut = async function () {
   } catch (_) {}
   state.token = null;
   state.user = null;
+  state.activeCompanyId = null;
   state.activeSessionId = null;
   state.isLiveRunning = false;
   state.selectedCandidateId = null;
   state.selectedReportSessionId = null;
   localStorage.removeItem("iq_auth_token");
+  localStorage.removeItem("iq_active_company_id");
   localStorage.removeItem("iq_active_session");
   showAuthOverlay("");
   toast("Signed out");
@@ -278,13 +367,17 @@ async function restoreAuthSession() {
   try {
     const res = await api("/api/auth/me");
     state.user = res.user;
+    state.activeCompanyId = res.user.company_id;
+    state.dashboardCompanyFilter = (res.user.allowed_companies || []).length > 1 ? "all" : res.user.company_id;
     renderIamIdentityCard();
     hideAuthOverlay();
     return true;
   } catch (_) {
     state.token = null;
     state.user = null;
+    state.activeCompanyId = null;
     localStorage.removeItem("iq_auth_token");
+    localStorage.removeItem("iq_active_company_id");
     showAuthOverlay("");
     return false;
   }
@@ -324,6 +417,7 @@ function navigate(view, params = {}) {
   document.getElementById("sidebar").classList.remove("open");
 
   const titles = {
+    dashboard: isArUi() ? "لوحة التحكم والتحليلات" : "Executive Dashboard",
     today: t("nav_today"),
     start: t("btn_new_interview"),
     active: t("nav_active"),
@@ -333,12 +427,256 @@ function navigate(view, params = {}) {
   };
   document.getElementById("pageTitle").textContent = titles[view] || "InterviewIQ";
 
-  if (view === "today") renderToday();
+  if (view === "dashboard") renderDashboardAnalytics();
+  else if (view === "today") renderToday();
   else if (view === "start") renderStartInterview();
   else if (view === "active") renderFocusCockpit(params.sessionId || state.activeSessionId);
   else if (view === "interviews") renderInterviewsWorkspace(params);
   else if (view === "library") renderQuestionLibrary(params);
   else if (view === "settings") renderSettingsScreen();
+}
+
+/* ==========================================================================
+   0. EXECUTIVE DASHBOARD (KPIs · Multi-Company Filter · Category & Hiring Analytics)
+   ========================================================================== */
+window.setDashboardCompanyFilter = function (companyId) {
+  state.dashboardCompanyFilter = companyId;
+  renderDashboardAnalytics();
+};
+
+window.openSessionFromDashboard = async function (sessionId, companyId, isCompleted) {
+  if (companyId && companyId !== state.activeCompanyId) {
+    state.activeCompanyId = companyId;
+    localStorage.setItem("iq_active_company_id", companyId);
+    const me = await api("/api/auth/me");
+    state.user = me.user;
+    renderIamIdentityCard();
+  }
+  if (isCompleted) {
+    state.interviewsTab = "reports";
+    state.selectedReportSessionId = sessionId;
+    navigate("interviews");
+  } else {
+    state.activeSessionId = sessionId;
+    navigate("active", { sessionId });
+  }
+};
+
+async function renderDashboardAnalytics() {
+  const box = document.getElementById("viewContainer");
+  const ar = isArUi();
+  const filterParam = encodeURIComponent(state.dashboardCompanyFilter || state.activeCompanyId || "all");
+  const data = await api(`/api/dashboard/analytics?company_id=${filterParam}`);
+  const k = data.kpis;
+  const multi = Boolean(data.multi_company_enabled);
+  const allowed = data.allowed_companies || [];
+
+  const filterHtml = multi
+    ? `
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <label style="font-size:12px;font-weight:800;color:var(--text-secondary);">🏢 ${ar ? "تصفية حسب الشركة:" : "Company Filter:"}</label>
+        <select class="select" id="dashCompanyFilter" style="width:auto;min-width:230px;padding:6px 10px;font-size:13px;" onchange="setDashboardCompanyFilter(this.value)">
+          <option value="all" ${data.selected_company_id === "all" ? "selected" : ""}>🌐 All My Companies (${allowed.length})</option>
+          ${allowed
+            .map(
+              (c) =>
+                `<option value="${esc(c.company_id)}" ${data.selected_company_id === c.company_id ? "selected" : ""}>🏢 ${esc(c.company_name)} · ${esc(c.role.toUpperCase())}</option>`
+            )
+            .join("")}
+        </select>
+        ${can("iam:manage") ? `<button class="btn btn-sm btn-secondary" onclick="openCreateCompanyModal()">+ New Company</button>` : ""}
+      </div>`
+    : `
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="badge badge-accent" style="font-size:12px;padding:5px 10px;">🏢 ${esc(state.user?.company_name || "Workspace")}</span>
+        ${can("iam:manage") ? `<button class="btn btn-sm btn-secondary" onclick="openCreateCompanyModal()">+ New Company</button>` : ""}
+      </div>`;
+
+  // Category performance bars
+  const catRows = (data.category_performance || [])
+    .map((c) => {
+      const pct = Math.min(100, Math.round((c.avg_score / 6) * 100));
+      const color = c.avg_score >= 4.5 ? "var(--emerald)" : c.avg_score >= 3.2 ? "var(--accent)" : "var(--amber)";
+      return `
+        <div style="margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px;">
+            <span><strong>${esc(ar ? c.topic_name_ar : c.topic_name_en)}</strong> <span style="color:var(--text-muted);font-size:11.5px;">(${c.evaluated_count} scored)</span></span>
+            <span style="font-weight:800;color:${color};">${c.avg_score.toFixed(2)} / 6</span>
+          </div>
+          <div style="height:8px;border-radius:99px;background:var(--bg-elevated);overflow:hidden;">
+            <div style="height:100%;width:${pct}%;background:${color};border-radius:99px;"></div>
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  // Decision breakdown bars
+  const decEntries = [
+    ["STRONG_HIRE", "Strong Hire", "var(--emerald)"],
+    ["HIRE", "Hire", "var(--accent)"],
+    ["LEAN_HIRE", "Lean Hire", "var(--amber)"],
+    ["NO_HIRE", "No Hire", "var(--rose)"],
+    ["PENDING", "In Progress / Pending", "var(--text-muted)"],
+  ];
+  const decTotal = Math.max(1, k.total_sessions);
+  const decHtml = decEntries
+    .map(([key, label, color]) => {
+      const cnt = (data.decision_breakdown && data.decision_breakdown[key]) || 0;
+      const pct = Math.round((cnt / decTotal) * 100);
+      return `
+        <div style="margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:3px;">
+            <span>${label}</span>
+            <strong>${cnt} (${pct}%)</strong>
+          </div>
+          <div style="height:7px;border-radius:99px;background:var(--bg-elevated);overflow:hidden;">
+            <div style="height:100%;width:${pct}%;background:${color};border-radius:99px;"></div>
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  // Multi-company breakdown table (when multi-company user)
+  const companyTableHtml = multi
+    ? `
+      <div class="panel" style="margin-bottom:18px;">
+        <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;">
+          <h3 class="panel-title">🏢 ${ar ? "ملخص الشركات المصرح بها" : "Authorized Companies Overview"} (${(data.company_breakdown || []).length})</h3>
+          ${data.selected_company_id !== "all" ? `<button class="btn btn-sm btn-ghost" onclick="setDashboardCompanyFilter('all')">Show All Companies</button>` : ""}
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="data-table">
+            <thead>
+              <tr><th>Company</th><th>Your Role</th><th>Candidates</th><th>Active</th><th>Completed</th><th>Avg Tech Score</th><th>Hire Rate</th><th></th></tr>
+            </thead>
+            <tbody>
+              ${(data.company_breakdown || [])
+                .map(
+                  (co) => `
+                <tr ${data.selected_company_id === co.company_id ? 'style="background:rgba(56,189,248,0.08);"' : ""}>
+                  <td><strong>${esc(co.company_name)}</strong> <span class="badge" style="font-size:10px;">${esc(co.company_plan.toUpperCase())}</span></td>
+                  <td><span class="badge badge-accent" style="font-size:10.5px;">${esc(co.role.toUpperCase())}</span></td>
+                  <td>${co.candidates}</td>
+                  <td>${co.active_sessions}</td>
+                  <td>${co.completed_sessions}</td>
+                  <td><strong>${co.avg_score !== null && co.avg_score !== undefined ? `${Number(co.avg_score).toFixed(2)} / 6` : "—"}</strong></td>
+                  <td>${co.hire_rate_pct}%</td>
+                  <td><button class="btn btn-sm btn-secondary" onclick="setDashboardCompanyFilter('${esc(co.company_id)}')">Filter →</button></td>
+                </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>`
+    : "";
+
+  const ivRows = (data.interviewer_leaderboard || [])
+    .map(
+      (iv) => `
+      <tr>
+        <td><strong>👤 ${esc(iv.interviewer_name)}</strong></td>
+        <td style="font-size:12px;color:var(--text-muted);">${esc(iv.company_name)}</td>
+        <td>${iv.session_count} (${iv.completed_count} done)</td>
+        <td><strong>${iv.avg_score !== null && iv.avg_score !== undefined ? `${Number(iv.avg_score).toFixed(2)} / 6` : "—"}</strong></td>
+      </tr>`
+    )
+    .join("");
+
+  const recentRows = (data.recent_sessions || [])
+    .map(
+      (s) => `
+      <tr>
+        <td><strong>${esc(s.candidate_name)}</strong> <span class="badge" style="font-size:10px;">${esc(s.target_role.toUpperCase())}</span></td>
+        <td><span class="badge" style="font-size:10.5px;">🏢 ${esc(s.company_name)}</span></td>
+        <td style="font-size:12.5px;">👤 ${esc(s.interviewer_name)}</td>
+        <td style="font-size:12.5px;">${s.evaluated_count} / ${s.asked_count} scored</td>
+        <td>
+          ${s.status === "completed"
+            ? `<span class="badge badge-emerald">${esc(s.final_recommendation || "COMPLETED")}</span>`
+            : `<span class="badge badge-amber">ACTIVE</span>`}
+        </td>
+        <td>
+          <button class="btn btn-sm ${s.status === "completed" ? "btn-secondary" : "btn-primary"}"
+            onclick="openSessionFromDashboard('${esc(s.id)}', '${esc(s.company_id)}', ${s.status === "completed"})">
+            ${s.status === "completed" ? "View Report" : "Resume"}
+          </button>
+        </td>
+      </tr>`
+    )
+    .join("");
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px;">
+      ${filterHtml}
+      <div style="display:flex;gap:8px;">
+        ${can("interviews:conduct") ? `<button class="btn btn-primary btn-sm" onclick="navigate('start')">▶ ${esc(t("btn_new_interview"))}</button>` : ""}
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:12px;margin-bottom:18px;">
+      <div class="panel" style="padding:14px 16px;">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">Total Interviews</div>
+        <div style="font-size:26px;font-weight:900;margin:4px 0;">${k.total_sessions}</div>
+        <div style="font-size:12px;color:var(--text-secondary);">${k.active_sessions} active · ${k.completed_sessions} completed</div>
+      </div>
+      <div class="panel" style="padding:14px 16px;">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">Candidates</div>
+        <div style="font-size:26px;font-weight:900;margin:4px 0;">${k.total_candidates}</div>
+        <div style="font-size:12px;color:var(--text-secondary);">${k.active_interviewers} active interviewers</div>
+      </div>
+      <div class="panel" style="padding:14px 16px;">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">Avg Technical Score</div>
+        <div style="font-size:26px;font-weight:900;margin:4px 0;color:var(--accent);">${k.avg_technical_score !== null && k.avg_technical_score !== undefined ? Number(k.avg_technical_score).toFixed(2) : "—"} <span style="font-size:13px;color:var(--text-muted);">/ 6</span></div>
+        <div style="font-size:12px;color:var(--text-secondary);">Across scored answers</div>
+      </div>
+      <div class="panel" style="padding:14px 16px;">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">Hire Rate</div>
+        <div style="font-size:26px;font-weight:900;margin:4px 0;color:var(--emerald);">${k.hire_rate_pct}%</div>
+        <div style="font-size:12px;color:var(--text-secondary);">Strong Hire + Hire decisions</div>
+      </div>
+      <div class="panel" style="padding:14px 16px;">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">Question Bank</div>
+        <div style="font-size:26px;font-weight:900;margin:4px 0;">${k.total_questions}</div>
+        <div style="font-size:12px;color:var(--text-secondary);">${k.reviewed_questions} reviewed · ${k.total_questions - k.reviewed_questions} draft</div>
+      </div>
+    </div>
+
+    ${companyTableHtml}
+
+    <div class="cockpit-grid" style="margin-bottom:18px;">
+      <div class="panel">
+        <div class="panel-header"><h3 class="panel-title">📊 ${ar ? "متوسط الأداء حسب التصنيف" : "Score Performance by Category"}</h3></div>
+        ${catRows || `<div style="color:var(--text-muted);font-size:13px;padding:12px 0;">Score interview answers to populate category benchmarks.</div>`}
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:16px;">
+        <div class="panel">
+          <div class="panel-header"><h3 class="panel-title">🎯 ${ar ? "توزيع قرارات التوظيف" : "Hiring Decision Distribution"}</h3></div>
+          ${decHtml}
+        </div>
+        <div class="panel">
+          <div class="panel-header"><h3 class="panel-title">🎙 ${ar ? "نشاط المحاورين" : "Interviewer Activity"}</h3></div>
+          <div style="overflow-x:auto;">
+            <table class="data-table">
+              <thead><tr><th>Interviewer</th><th>Company</th><th>Sessions</th><th>Avg Score</th></tr></thead>
+              <tbody>${ivRows || `<tr><td colspan="4" style="color:var(--text-muted);">No sessions yet.</td></tr>`}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header"><h3 class="panel-title">🕒 ${ar ? "أحدث المقابلات" : "Recent Interviews"}</h3></div>
+      <div style="overflow-x:auto;">
+        <table class="data-table">
+          <thead><tr><th>Candidate</th><th>Company</th><th>Interviewer</th><th>Progress</th><th>Status</th><th>Action</th></tr></thead>
+          <tbody>${recentRows || `<tr><td colspan="6" style="color:var(--text-muted);">No interviews in this company scope yet.</td></tr>`}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
 }
 
 /* ==========================================================================
@@ -2385,8 +2723,9 @@ async function renderIamConsole(box, tabBar, ar) {
             </td>
             <td style="font-size:12px;color:var(--text-muted);">${u.last_login_at ? esc(u.last_login_at.slice(0, 16).replace("T", " ")) : "Never"}</td>
             <td>
-              <div style="display:flex;gap:6px;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button class="btn btn-sm btn-secondary" onclick="toggleIamUserActive('${esc(u.id)}', ${!u.is_active})">${u.is_active ? "Disable" : "Enable"}</button>
+                ${(state.user?.allowed_companies || []).length > 1 ? `<button class="btn btn-sm btn-secondary" onclick="openUserCompaniesModal('${esc(u.id)}', '${esc(u.name)}', '${esc(u.role)}')">🏢 Companies</button>` : ""}
                 <button class="btn btn-sm btn-ghost" onclick="openResetPasswordModal('${esc(u.id)}', '${esc(u.name)}')">🔑 Reset PW</button>
               </div>
             </td>
@@ -2557,6 +2896,53 @@ window.toggleIamUserActive = async function (userId, isActive) {
   } catch (err) {
     toast(err.message);
   }
+};
+
+window.openUserCompaniesModal = function (userId, userName, currentRole) {
+  const adminCos = (state.user?.allowed_companies || []).filter((c) => c.role === "admin");
+  const checks = adminCos
+    .map(
+      (c) => `
+      <label style="display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--border-subtle);border-radius:8px;margin-bottom:6px;cursor:pointer;">
+        <input type="checkbox" class="uca-cb" value="${esc(c.company_id)}" checked />
+        <span><strong>🏢 ${esc(c.company_name)}</strong> <span style="font-size:11px;color:var(--text-muted);">(${esc(c.company_plan)})</span></span>
+      </label>`
+    )
+    .join("");
+  openModal(
+    `Multi-Company Access · ${userName}`,
+    `
+    <p style="font-size:12.5px;color:var(--text-secondary);margin-top:0;">Select which company workspaces this user is allowed to access and filter:</p>
+    <div style="margin-bottom:12px;">${checks}</div>
+    <div class="form-group">
+      <label class="form-label">Role in Selected Companies</label>
+      <select class="select" id="ucaRoleSel">
+        <option value="interviewer" ${currentRole === "interviewer" ? "selected" : ""}>Interviewer</option>
+        <option value="viewer" ${currentRole === "viewer" ? "selected" : ""}>Viewer</option>
+        <option value="admin" ${currentRole === "admin" ? "selected" : ""}>Admin</option>
+      </select>
+    </div>
+    <button class="btn btn-primary" id="ucaSaveBtn">Save Company Access</button>
+    `
+  );
+  document.getElementById("ucaSaveBtn").addEventListener("click", async () => {
+    const ids = Array.from(document.querySelectorAll(".uca-cb:checked")).map((el) => el.value);
+    if (!ids.length) {
+      toast("Select at least one company");
+      return;
+    }
+    try {
+      await api(`/api/iam/users/${encodeURIComponent(userId)}/companies`, {
+        method: "PUT",
+        body: JSON.stringify({ company_ids: ids, role: document.getElementById("ucaRoleSel").value }),
+      });
+      closeModal();
+      toast(`Updated company access (${ids.length} workspaces) ✓`);
+      renderSettingsScreen();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
 };
 
 window.openResetPasswordModal = function (userId, name) {
@@ -3108,6 +3494,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   const signedIn = await restoreAuthSession();
   if (signedIn) {
     await bootstrapReferenceData();
-    navigate("today");
+    navigate("dashboard");
   }
 });

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>InterviewIQ — Java Technical Interview Studio</title>
-  <link rel="stylesheet" href="/css/styles.css?v=iam3" />
+  <link rel="stylesheet" href="/css/styles.css?v=iam4" />
 </head>
 <body>
   <div class="app-shell" id="appShell">
@@ -21,7 +21,12 @@
       </div>
 
       <nav class="nav-list" id="mainNav">
-        <button class="nav-item active" data-view="today">
+        <button class="nav-item active" data-view="dashboard">
+          <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg></span>
+          <span>Dashboard</span>
+        </button>
+
+        <button class="nav-item" data-view="today">
           <span class="nav-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></span>
           <span data-i18n="nav_today">Today</span>
         </button>
@@ -53,6 +58,9 @@
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
             <span id="iamCompanyName" style="font-size:11px;font-weight:800;color:var(--accent);text-transform:uppercase;letter-spacing:.3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Acme Engineering</span>
             <span id="iamRoleBadge" class="badge badge-accent" style="font-size:10px;padding:1px 6px;">ADMIN</span>
+          </div>
+          <div id="companySwitcherWrap" class="hidden" style="margin-bottom:7px;">
+            <select class="select" id="activeCompanySelect" style="padding:4px 7px;font-size:11.8px;" onchange="switchActiveCompany(this.value)" title="Switch Active Company Workspace"></select>
           </div>
           <div id="iamUserName" style="font-size:13px;font-weight:700;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Not signed in</div>
           <div id="iamUserEmail" style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:8px;">—</div>
@@ -181,7 +189,7 @@
 
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script src="/js/i18n.js?v=iam3"></script>
-  <script src="/js/app.js?v=iam3"></script>
+  <script src="/js/i18n.js?v=iam4"></script>
+  <script src="/js/app.js?v=iam4"></script>
 </body>
 </html>

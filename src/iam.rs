@@ -10,6 +10,14 @@ const HASH_ITERATIONS: usize = 50_000;
 const SESSION_TTL_HOURS: i64 = 72;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompanyAccessDto {
+    pub company_id: String,
+    pub company_name: String,
+    pub company_plan: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthUser {
     pub user_id: String,
     pub company_id: String,
@@ -19,6 +27,28 @@ pub struct AuthUser {
     pub email: String,
     pub role: String,
     pub permissions: Vec<String>,
+    pub allowed_companies: Vec<CompanyAccessDto>,
+}
+
+pub fn load_allowed_companies(conn: &Connection, user_id: &str) -> AppResult<Vec<CompanyAccessDto>> {
+    let mut stmt = conn.prepare(
+        "SELECT uca.company_id, c.name, c.plan, uca.role
+         FROM user_company_access uca
+         JOIN company c ON c.id = uca.company_id
+         WHERE uca.user_id = ?1
+         ORDER BY c.created_at ASC",
+    )?;
+    let list = stmt
+        .query_map(params![user_id], |r| {
+            Ok(CompanyAccessDto {
+                company_id: r.get(0)?,
+                company_name: r.get(1)?,
+                company_plan: r.get(2)?,
+                role: r.get(3)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(list)
 }
 
 pub const ROLE_ADMIN: &str = "admin";
@@ -229,16 +259,50 @@ pub fn authenticate(
         return Err(AppError::Forbidden("Account is disabled by your administrator.".into()));
     }
 
-    let permissions = permissions_for_role(&role);
+    let mut allowed_companies = load_allowed_companies(conn, &user_id)?;
+    if allowed_companies.is_empty() {
+        allowed_companies.push(CompanyAccessDto {
+            company_id: company_id.clone(),
+            company_name: company_name.clone(),
+            company_plan: company_plan.clone(),
+            role: role.clone(),
+        });
+    }
+
+    let mut active_company_id = company_id;
+    let mut active_company_name = company_name;
+    let mut active_company_plan = company_plan;
+    let mut active_role = role;
+
+    if let Some(req_co) = headers
+        .get("x-company-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+    {
+        if let Some(m) = allowed_companies.iter().find(|c| c.company_id == req_co) {
+            active_company_id = m.company_id.clone();
+            active_company_name = m.company_name.clone();
+            active_company_plan = m.company_plan.clone();
+            active_role = m.role.clone();
+        } else {
+            return Err(AppError::Forbidden(
+                "You do not have access to this company workspace".into(),
+            ));
+        }
+    }
+
+    let permissions = permissions_for_role(&active_role);
     Ok(AuthUser {
         user_id,
-        company_id,
-        company_name,
-        company_plan,
+        company_id: active_company_id,
+        company_name: active_company_name,
+        company_plan: active_company_plan,
         name,
         email,
-        role,
+        role: active_role,
         permissions,
+        allowed_companies,
     })
 }
 
@@ -334,6 +398,25 @@ pub fn seed_default_iam(conn: &Connection) -> AppResult<()> {
             params![pw, now],
         )?;
     }
+
+    // 4. Backfill user_company_access for all users
+    conn.execute(
+        "INSERT OR IGNORE INTO user_company_access (user_id, company_id, role, created_at)
+         SELECT id, company_id, role, created_at FROM interviewer",
+        [],
+    )?;
+
+    // 5. Seed a second demo company ("Orbit Cloud Systems") and grant multi-company access to admin@acme.dev
+    conn.execute(
+        "INSERT OR IGNORE INTO company (id, slug, name, plan, created_at)
+         VALUES ('orbit-cloud', 'orbit-cloud', 'Orbit Cloud Systems', 'enterprise', ?1)",
+        params![now],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO user_company_access (user_id, company_id, role, created_at)
+         VALUES ('default-interviewer', 'orbit-cloud', 'admin', ?1)",
+        params![now],
+    )?;
 
     Ok(())
 }
