@@ -288,17 +288,40 @@ fn test_sqlite_migrations_backup_rotation_and_csv_roundtrip() {
     assert_eq!(parsed_back[0].id, bank[0].id);
 }
 
+async fn login_token(app: &axum::Router, email: &str, password: &str) -> String {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"email": email, "password": password}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    body["token"].as_str().unwrap().to_string()
+}
+
 #[tokio::test]
 async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
     let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
     bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
     let app = build_app(pool, Path::new("static"));
+    let bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
 
     // 1. Create candidate
     let req = Request::builder()
         .method("POST")
         .uri("/api/candidates")
         .header("content-type", "application/json")
+        .header("authorization", &bearer)
         .body(Body::from(
             json!({
                 "display_name": "Nadia K.",
@@ -320,6 +343,7 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
         .method("POST")
         .uri("/api/sessions")
         .header("content-type", "application/json")
+        .header("authorization", &bearer)
         .body(Body::from(
             json!({
                 "candidate_id": cand_id,
@@ -341,6 +365,7 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
         .method("POST")
         .uri(format!("/api/sessions/{session_id}/ask"))
         .header("content-type", "application/json")
+        .header("authorization", &bearer)
         .body(Body::from(
             json!({"question_id": "JAVA-CONC-L3-04", "origin": "suggested"}).to_string(),
         ))
@@ -360,6 +385,7 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
         .oneshot(
             Request::builder()
                 .uri("/api/questions/JAVA-CONC-L3-04")
+                .header("authorization", &bearer)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -375,6 +401,7 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
                 .method("PUT")
                 .uri("/api/questions/JAVA-CONC-L3-04")
                 .header("content-type", "application/json")
+                .header("authorization", &bearer)
                 .body(Body::from(q_obj.to_string()))
                 .unwrap(),
         )
@@ -387,6 +414,7 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
         .oneshot(
             Request::builder()
                 .uri("/api/questions/JAVA-CONC-L3-04")
+                .header("authorization", &bearer)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -404,6 +432,7 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
                 .method("POST")
                 .uri(format!("/api/sessions/{session_id}/questions/{sq_id}/evaluate"))
                 .header("content-type", "application/json")
+                .header("authorization", &bearer)
                 .body(Body::from(
                     json!({
                         "outcome": "STRONG",
@@ -432,6 +461,7 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
                 .method("PUT")
                 .uri(format!("/api/sessions/{session_id}/business"))
                 .header("content-type", "application/json")
+                .header("authorization", &bearer)
                 .body(Body::from(
                     json!({
                         "domain_slug": "payments",
@@ -456,6 +486,7 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
                 .method("PUT")
                 .uri(format!("/api/sessions/{session_id}/wrapup"))
                 .header("content-type", "application/json")
+                .header("authorization", &bearer)
                 .body(Body::from(
                     json!({
                         "feeling_score": 8,
@@ -477,6 +508,7 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
                 .uri(format!(
                     "/api/sessions/{session_id}/export?format=html&lang=ar"
                 ))
+                .header("authorization", &bearer)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -504,6 +536,7 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
             Request::builder()
                 .method("DELETE")
                 .uri(format!("/api/candidates/{cand_id}"))
+                .header("authorization", &bearer)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -518,42 +551,33 @@ async fn test_saas_company_isolation_interviewer_attribution_and_candidate_edit(
     bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
     let app = build_app(pool, Path::new("static"));
 
-    // 1. Create a second SaaS company ("Nova FinTech")
-    let co_resp = app
+    // 1. Self-register a second SaaS company ("Nova FinTech") with its Admin user
+    let reg_resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/api/companies")
+                .uri("/api/auth/register")
                 .header("content-type", "application/json")
-                .body(Body::from(json!({"name": "Nova FinTech", "plan": "enterprise"}).to_string()))
+                .body(Body::from(
+                    json!({
+                        "company_name": "Nova FinTech",
+                        "plan": "enterprise",
+                        "admin_name": "Hossam El-Sayed",
+                        "email": "hossam@nova.io",
+                        "password": "Password123!"
+                    })
+                    .to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(co_resp.status(), StatusCode::OK);
-    let nova: Value = serde_json::from_slice(&co_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    let nova_id = nova["id"].as_str().unwrap().to_string();
+    assert_eq!(reg_resp.status(), StatusCode::OK);
+    let reg_body: Value = serde_json::from_slice(&reg_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let nova_bearer = format!("Bearer {}", reg_body["token"].as_str().unwrap());
 
-    // 2. Add an interviewer under Nova FinTech
-    let iv_resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/interviewers")
-                .header("content-type", "application/json")
-                .header("x-company-id", &nova_id)
-                .body(Body::from(json!({"display_name": "Hossam El-Sayed", "email": "hossam@nova.io", "role": "staff"}).to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(iv_resp.status(), StatusCode::OK);
-    let iv: Value = serde_json::from_slice(&iv_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    let iv_id = iv["id"].as_str().unwrap().to_string();
-
-    // 3. Create & edit candidate under Nova FinTech
+    // 2. Create & edit candidate under Nova FinTech
     let c_resp = app
         .clone()
         .oneshot(
@@ -561,12 +585,13 @@ async fn test_saas_company_isolation_interviewer_attribution_and_candidate_edit(
                 .method("POST")
                 .uri("/api/candidates")
                 .header("content-type", "application/json")
-                .header("x-company-id", &nova_id)
+                .header("authorization", &nova_bearer)
                 .body(Body::from(json!({"display_name": "Youssef T.", "target_role": "backend", "years_experience": 4}).to_string()))
                 .unwrap(),
         )
         .await
         .unwrap();
+    assert_eq!(c_resp.status(), StatusCode::OK);
     let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let cand_id = cand["id"].as_str().unwrap().to_string();
 
@@ -577,7 +602,7 @@ async fn test_saas_company_isolation_interviewer_attribution_and_candidate_edit(
                 .method("PUT")
                 .uri(format!("/api/candidates/{cand_id}"))
                 .header("content-type", "application/json")
-                .header("x-company-id", &nova_id)
+                .header("authorization", &nova_bearer)
                 .body(Body::from(json!({"display_name": "Youssef Tarek", "target_role": "senior", "years_experience": 6}).to_string()))
                 .unwrap(),
         )
@@ -585,13 +610,14 @@ async fn test_saas_company_isolation_interviewer_attribution_and_candidate_edit(
         .unwrap();
     assert_eq!(edit_resp.status(), StatusCode::OK);
 
-    // 4. Verify strict SaaS isolation: default-company MUST NOT see Nova FinTech's candidate!
+    // 3. Verify strict SaaS isolation: Acme Engineering Admin MUST NOT see Nova FinTech's candidate!
+    let acme_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
     let def_list_resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .uri("/api/candidates")
-                .header("x-company-id", "default-company")
+                .header("authorization", &acme_bearer)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -600,7 +626,7 @@ async fn test_saas_company_isolation_interviewer_attribution_and_candidate_edit(
     let def_list: Value = serde_json::from_slice(&def_list_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(def_list.as_array().unwrap().len(), 0);
 
-    // 5. Start session with interviewer attribution + sample questions per category
+    // 4. Start session with interviewer attribution + sample questions per category
     let sess_resp = app
         .clone()
         .oneshot(
@@ -608,8 +634,7 @@ async fn test_saas_company_isolation_interviewer_attribution_and_candidate_edit(
                 .method("POST")
                 .uri("/api/sessions")
                 .header("content-type", "application/json")
-                .header("x-company-id", &nova_id)
-                .header("x-interviewer-id", &iv_id)
+                .header("authorization", &nova_bearer)
                 .body(Body::from(
                     json!({
                         "candidate_id": cand_id,
@@ -628,4 +653,179 @@ async fn test_saas_company_isolation_interviewer_attribution_and_candidate_edit(
     assert_eq!(sess["session"]["interviewer_name"], "Hossam El-Sayed");
     assert_eq!(sess["session"]["company_name"], "Nova FinTech");
     assert_eq!(sess["questions"].as_array().unwrap().len(), 2);
+
+    // 5. Cross-tenant session access by Acme Admin must return 404
+    let sess_id = sess["session"]["id"].as_str().unwrap();
+    let cross_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/sessions/{sess_id}"))
+                .header("authorization", &acme_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_iam_rbac_enforcement_user_lifecycle_and_audit_log() {
+    let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
+    bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
+    let app = build_app(pool, Path::new("static"));
+
+    // 1. Unauthenticated request -> 401
+    let unauth = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/candidates").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let admin_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let iv_bearer = format!("Bearer {}", login_token(&app, "interviewer@acme.dev", "Interviewer123!").await);
+    let viewer_bearer = format!("Bearer {}", login_token(&app, "viewer@acme.dev", "Viewer123!").await);
+
+    // 2. Viewer is blocked from creating candidates (403)
+    let viewer_create = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("authorization", &viewer_bearer)
+                .body(Body::from(json!({"display_name": "Blocked Cand", "target_role": "senior"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(viewer_create.status(), StatusCode::FORBIDDEN);
+
+    // 3. Interviewer CAN create candidate, CANNOT delete candidate (403), CANNOT access IAM users (403)
+    let iv_create = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("authorization", &iv_bearer)
+                .body(Body::from(json!({"display_name": "Allowed Cand", "target_role": "backend"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(iv_create.status(), StatusCode::OK);
+    let cand: Value = serde_json::from_slice(&iv_create.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand_id = cand["id"].as_str().unwrap();
+
+    let iv_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/candidates/{cand_id}"))
+                .header("authorization", &iv_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(iv_del.status(), StatusCode::FORBIDDEN);
+
+    let iv_iam = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/iam/users")
+                .header("authorization", &iv_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(iv_iam.status(), StatusCode::FORBIDDEN);
+
+    // 4. Admin creates new IAM user, signs them in, then disables them -> existing token revoked!
+    let new_u_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/iam/users")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(
+                    json!({
+                        "name": "Temp Reviewer",
+                        "email": "temp@acme.dev",
+                        "password": "TempPassword1!",
+                        "role": "viewer"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(new_u_resp.status(), StatusCode::OK);
+    let new_u: Value = serde_json::from_slice(&new_u_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let new_u_id = new_u["id"].as_str().unwrap();
+
+    let temp_bearer = format!("Bearer {}", login_token(&app, "temp@acme.dev", "TempPassword1!").await);
+
+    let disable_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/iam/users/{new_u_id}"))
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(json!({"is_active": false}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(disable_resp.status(), StatusCode::OK);
+
+    let revoked_call = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/me")
+                .header("authorization", &temp_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revoked_call.status(), StatusCode::UNAUTHORIZED);
+
+    // 5. Audit log contains LOGIN, USER_CREATED, USER_UPDATED
+    let audit_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/iam/audit")
+                .header("authorization", &admin_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(audit_resp.status(), StatusCode::OK);
+    let audits: Value = serde_json::from_slice(&audit_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let actions: Vec<&str> = audits
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x["action"].as_str())
+        .collect();
+    assert!(actions.contains(&"LOGIN"));
+    assert!(actions.contains(&"USER_CREATED"));
+    assert!(actions.contains(&"USER_UPDATED"));
 }

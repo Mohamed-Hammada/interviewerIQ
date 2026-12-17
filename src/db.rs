@@ -44,6 +44,7 @@ impl DbPool {
 
         run_migrations(&conn, migrations_dir)?;
         seed_defaults(&conn)?;
+        crate::iam::seed_default_iam(&conn)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -57,6 +58,7 @@ impl DbPool {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         run_migrations(&conn, migrations_dir)?;
         seed_defaults(&conn)?;
+        crate::iam::seed_default_iam(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             db_path: PathBuf::from(":memory:"),

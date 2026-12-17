@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>InterviewIQ — Java Technical Interview Studio</title>
-  <link rel="stylesheet" href="/css/styles.css" />
+  <link rel="stylesheet" href="/css/styles.css?v=iam3" />
 </head>
 <body>
   <div class="app-shell" id="appShell">
@@ -49,18 +49,17 @@
       </nav>
 
       <div class="sidebar-footer">
-        <div class="saas-switcher" id="saasSwitcher">
+        <div class="iam-identity-card" id="iamIdentityCard">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
-            <span style="font-size:10.5px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">Company Workspace</span>
-            <button class="btn btn-sm btn-ghost" style="padding:1px 6px;font-size:11px;" onclick="openCreateCompanyModal()" title="Create New Company Workspace">+ New</button>
+            <span id="iamCompanyName" style="font-size:11px;font-weight:800;color:var(--accent);text-transform:uppercase;letter-spacing:.3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Acme Engineering</span>
+            <span id="iamRoleBadge" class="badge badge-accent" style="font-size:10px;padding:1px 6px;">ADMIN</span>
           </div>
-          <select class="select" id="companySelect" style="padding:5px 8px;font-size:12.2px;margin-bottom:8px;"></select>
-
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
-            <span style="font-size:10.5px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">Interviewer</span>
-            <button class="btn btn-sm btn-ghost" style="padding:1px 6px;font-size:11px;" onclick="openCreateInterviewerModal()" title="Add Interviewer">+ Add</button>
+          <div id="iamUserName" style="font-size:13px;font-weight:700;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Not signed in</div>
+          <div id="iamUserEmail" style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:8px;">—</div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-sm btn-secondary" id="btnQuickIam" style="flex:1;justify-content:center;font-size:11.5px;padding:4px 8px;" onclick="openIamConsole()">🔐 IAM</button>
+            <button class="btn btn-sm btn-ghost" id="btnSignOut" style="flex:1;justify-content:center;font-size:11.5px;padding:4px 8px;" onclick="signOut()">Sign Out</button>
           </div>
-          <select class="select" id="interviewerSelect" style="padding:5px 8px;font-size:12.2px;margin-bottom:10px;"></select>
         </div>
         <div class="offline-chip">
           <span class="dot-online"></span>
@@ -107,9 +106,82 @@
     </div>
   </div>
 
+  <!-- IAM Authentication Overlay -->
+  <div class="auth-overlay hidden" id="authOverlay" role="dialog" aria-modal="true" aria-label="Sign in to InterviewIQ">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        </div>
+        <div>
+          <div style="font-size:20px;font-weight:900;letter-spacing:-0.4px;">InterviewIQ <span class="badge badge-accent" style="font-size:10.5px;vertical-align:middle;">SaaS IAM</span></div>
+          <div style="font-size:12.5px;color:var(--text-muted);">Multi-Tenant Technical Interview Studio · Role-Based Access</div>
+        </div>
+      </div>
+
+      <div class="auth-tabs">
+        <button class="auth-tab active" id="authTabLogin" onclick="switchAuthTab('login')">Sign In</button>
+        <button class="auth-tab" id="authTabRegister" onclick="switchAuthTab('register')">Create Company Account</button>
+      </div>
+
+      <div id="authErrorBox" class="alert-box alert-danger hidden" style="margin-bottom:12px;"></div>
+
+      <form id="authLoginForm" onsubmit="submitLogin(event)">
+        <div class="field-group">
+          <label class="field-label" for="loginEmail">Work Email</label>
+          <input class="input" id="loginEmail" type="email" required placeholder="admin@acme.dev" autocomplete="username" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="loginPassword">Password</label>
+          <input class="input" id="loginPassword" type="password" required placeholder="••••••••" autocomplete="current-password" />
+        </div>
+        <button class="btn btn-primary" type="submit" style="width:100%;justify-content:center;padding:10px;">Sign In</button>
+
+        <div class="auth-demo-box">
+          <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px;">Quick Demo Sign-In (Acme Engineering)</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-secondary" onclick="quickDemoLogin('admin@acme.dev','Admin123!')">👑 Admin</button>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="quickDemoLogin('interviewer@acme.dev','Interviewer123!')">🎙 Interviewer</button>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="quickDemoLogin('viewer@acme.dev','Viewer123!')">👁 Viewer</button>
+          </div>
+        </div>
+      </form>
+
+      <form id="authRegisterForm" class="hidden" onsubmit="submitRegister(event)">
+        <div class="field-group">
+          <label class="field-label" for="regCompanyName">Company Name</label>
+          <input class="input" id="regCompanyName" required placeholder="e.g. Nova FinTech" />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="field-group">
+            <label class="field-label" for="regAdminName">Your Full Name</label>
+            <input class="input" id="regAdminName" required placeholder="Eng. Sara Ali" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="regPlan">Plan</label>
+            <select class="select" id="regPlan">
+              <option value="pro">Pro</option>
+              <option value="enterprise">Enterprise</option>
+              <option value="starter">Starter</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="regEmail">Admin Work Email</label>
+          <input class="input" id="regEmail" type="email" required placeholder="sara@novafintech.io" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="regPassword">Password (min 6 chars)</label>
+          <input class="input" id="regPassword" type="password" required minlength="6" placeholder="••••••••" />
+        </div>
+        <button class="btn btn-primary" type="submit" style="width:100%;justify-content:center;padding:10px;">Create Isolated Workspace</button>
+      </form>
+    </div>
+  </div>
+
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script src="/js/i18n.js"></script>
-  <script src="/js/app.js"></script>
+  <script src="/js/i18n.js?v=iam3"></script>
+  <script src="/js/app.js?v=iam3"></script>
 </body>
 </html>

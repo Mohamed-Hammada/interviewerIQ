@@ -7,10 +7,9 @@ const state = {
   // Single unified language mode: 'en' (LTR), 'both' (LTR UI + EN/AR split), 'ar' (RTL)
   langMode: localStorage.getItem("iq_lang_mode") || "both",
   theme: localStorage.getItem("iq_theme") || "dark",
-  companyId: localStorage.getItem("iq_company_id") || "default-company",
-  interviewerId: localStorage.getItem("iq_interviewer_id") || "default-interviewer",
-  companies: [],
-  interviewers: [],
+  token: localStorage.getItem("iq_auth_token") || null,
+  user: null,
+  settingsTab: "thresholds", // thresholds | iam
   currentView: "today",
   activeSessionId: localStorage.getItem("iq_active_session") || null,
   isLiveRunning: false,
@@ -32,6 +31,10 @@ const state = {
   selectedReportSessionId: null,
   openMenuId: null,
 };
+
+function can(perm) {
+  return Boolean(state.user && Array.isArray(state.user.permissions) && state.user.permissions.includes(perm));
+}
 
 const candChannel = "BroadcastChannel" in window ? new BroadcastChannel("interviewiq-candidate") : null;
 
@@ -72,15 +75,18 @@ function fmtClock(sec) {
 }
 
 async function api(path, opts = {}) {
-  const headers = Object.assign(
-    {
-      "Content-Type": "application/json",
-      "X-Company-Id": state.companyId,
-      "X-Interviewer-Id": state.interviewerId,
-    },
-    opts.headers || {}
-  );
+  const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+  if (state.token && !opts.noAuth) {
+    headers["Authorization"] = `Bearer ${state.token}`;
+  }
   const res = await fetch(path, Object.assign({}, opts, { headers }));
+  if (res.status === 401 && !opts.noAuth) {
+    state.token = null;
+    state.user = null;
+    localStorage.removeItem("iq_auth_token");
+    showAuthOverlay("Session expired. Please sign in again.");
+    throw new Error("Unauthorized");
+  }
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     try {
@@ -136,127 +142,153 @@ function applyLocaleAndTheme() {
   }
 }
 
-async function loadSaasContext() {
-  const companies = await api("/api/companies");
-  state.companies = companies;
-  if (!companies.some((c) => c.id === state.companyId) && companies.length > 0) {
-    state.companyId = companies[0].id;
-    localStorage.setItem("iq_company_id", state.companyId);
+function renderIamIdentityCard() {
+  const coEl = document.getElementById("iamCompanyName");
+  const roleEl = document.getElementById("iamRoleBadge");
+  const nameEl = document.getElementById("iamUserName");
+  const emailEl = document.getElementById("iamUserEmail");
+  const iamBtn = document.getElementById("btnQuickIam");
+  if (!state.user) return;
+  if (coEl) coEl.textContent = `🏢 ${state.user.company_name}`;
+  if (roleEl) {
+    roleEl.textContent = state.user.role.toUpperCase();
+    roleEl.className = `badge ${state.user.role === "admin" ? "badge-accent" : state.user.role === "interviewer" ? "badge-emerald" : "badge-amber"}`;
   }
+  if (nameEl) nameEl.textContent = state.user.name;
+  if (emailEl) emailEl.textContent = state.user.email;
+  if (iamBtn) iamBtn.style.display = can("iam:manage") ? "inline-flex" : "none";
+}
 
-  const interviewers = await api("/api/interviewers");
-  state.interviewers = interviewers;
-  if (!interviewers.some((i) => i.id === state.interviewerId) && interviewers.length > 0) {
-    state.interviewerId = interviewers[0].id;
-    localStorage.setItem("iq_interviewer_id", state.interviewerId);
-  }
-
-  const coSel = document.getElementById("companySelect");
-  if (coSel) {
-    coSel.innerHTML = companies
-      .map((c) => `<option value="${esc(c.id)}" ${c.id === state.companyId ? "selected" : ""}>🏢 ${esc(c.name)}</option>`)
-      .join("");
-  }
-  const ivSel = document.getElementById("interviewerSelect");
-  if (ivSel) {
-    ivSel.innerHTML = interviewers
-      .map((i) => `<option value="${esc(i.id)}" ${i.id === state.interviewerId ? "selected" : ""}>👤 ${esc(i.display_name)}</option>`)
-      .join("");
+function showAuthOverlay(errMsg) {
+  document.body.classList.remove("zen-interview");
+  const ov = document.getElementById("authOverlay");
+  if (ov) ov.classList.remove("hidden");
+  const box = document.getElementById("authErrorBox");
+  if (box) {
+    if (errMsg) {
+      box.textContent = errMsg;
+      box.classList.remove("hidden");
+    } else {
+      box.classList.add("hidden");
+    }
   }
 }
 
-window.openCreateCompanyModal = function () {
-  const ar = isArUi();
-  openModal(
-    ar ? "إنشاء مساحة شركة جديدة (SaaS Tenant)" : "Create New Company Workspace (SaaS)",
-    `
-    <div class="form-group">
-      <label class="form-label">${ar ? "اسم الشركة" : "Company Name"}</label>
-      <input class="input" id="newCoName" placeholder="e.g. Nova FinTech" />
-    </div>
-    <div class="form-group">
-      <label class="form-label">${ar ? "الخطة" : "Plan"}</label>
-      <select class="select" id="newCoPlan">
-        <option value="standard">Standard</option>
-        <option value="pro">Pro</option>
-        <option value="enterprise">Enterprise</option>
-      </select>
-    </div>
-    <button class="btn btn-primary" id="createCoBtn">${ar ? "إنشاء والتبديل للشركة" : "Create & Switch Workspace"}</button>
-    `
-  );
-  document.getElementById("createCoBtn").addEventListener("click", async () => {
-    try {
-      const created = await api("/api/companies", {
-        method: "POST",
-        body: JSON.stringify({
-          name: document.getElementById("newCoName").value,
-          plan: document.getElementById("newCoPlan").value,
-        }),
-      });
-      state.companyId = created.id;
-      localStorage.setItem("iq_company_id", created.id);
-      state.activeSessionId = null;
-      state.isLiveRunning = false;
-      state.selectedCandidateId = null;
-      state.selectedReportSessionId = null;
-      await loadSaasContext();
-      closeModal();
-      toast(`Switched to ${created.name} ✓`);
-      navigate("today");
-    } catch (err) {
-      toast(err.message);
-    }
-  });
+function hideAuthOverlay() {
+  const ov = document.getElementById("authOverlay");
+  if (ov) ov.classList.add("hidden");
+}
+
+window.switchAuthTab = function (tab) {
+  document.getElementById("authTabLogin").classList.toggle("active", tab === "login");
+  document.getElementById("authTabRegister").classList.toggle("active", tab === "register");
+  document.getElementById("authLoginForm").classList.toggle("hidden", tab !== "login");
+  document.getElementById("authRegisterForm").classList.toggle("hidden", tab !== "register");
+  document.getElementById("authErrorBox").classList.add("hidden");
 };
 
-window.openCreateInterviewerModal = function () {
-  const ar = isArUi();
-  openModal(
-    ar ? "إضافة محاور جديد في الشركة" : "Add Interviewer to Company",
-    `
-    <div class="form-group">
-      <label class="form-label">${ar ? "اسم المحاور" : "Interviewer Name"}</label>
-      <input class="input" id="newIvName" placeholder="e.g. Eng. Khaled Mansour" />
-    </div>
-    <div class="grid-2">
-      <div class="form-group">
-        <label class="form-label">${ar ? "البريد الإلكتروني (اختياري)" : "Email (Optional)"}</label>
-        <input class="input" id="newIvEmail" placeholder="khaled@company.com" />
-      </div>
-      <div class="form-group">
-        <label class="form-label">${ar ? "الدور" : "Role"}</label>
-        <select class="select" id="newIvRole">
-          <option value="interviewer">Interviewer</option>
-          <option value="lead">Tech Lead</option>
-          <option value="architect">Architect</option>
-          <option value="admin">Admin</option>
-        </select>
-      </div>
-    </div>
-    <button class="btn btn-primary" id="createIvBtn">${ar ? "إضافة وتفعيل المحاور" : "Add & Select Interviewer"}</button>
-    `
-  );
-  document.getElementById("createIvBtn").addEventListener("click", async () => {
-    try {
-      const created = await api("/api/interviewers", {
-        method: "POST",
-        body: JSON.stringify({
-          display_name: document.getElementById("newIvName").value,
-          email: document.getElementById("newIvEmail").value,
-          role: document.getElementById("newIvRole").value,
-        }),
-      });
-      state.interviewerId = created.id;
-      localStorage.setItem("iq_interviewer_id", created.id);
-      await loadSaasContext();
-      closeModal();
-      toast(`Active interviewer: ${created.display_name} ✓`);
-    } catch (err) {
-      toast(err.message);
-    }
-  });
+window.quickDemoLogin = async function (email, password) {
+  document.getElementById("loginEmail").value = email;
+  document.getElementById("loginPassword").value = password;
+  await performLogin(email, password);
 };
+
+window.submitLogin = async function (e) {
+  e.preventDefault();
+  const email = document.getElementById("loginEmail").value.trim();
+  const password = document.getElementById("loginPassword").value;
+  await performLogin(email, password);
+};
+
+async function performLogin(email, password) {
+  try {
+    const res = await api("/api/auth/login", {
+      method: "POST",
+      noAuth: true,
+      body: JSON.stringify({ email, password }),
+    });
+    completeAuthSuccess(res);
+  } catch (err) {
+    showAuthOverlay(err.message);
+  }
+}
+
+window.submitRegister = async function (e) {
+  e.preventDefault();
+  try {
+    const res = await api("/api/auth/register", {
+      method: "POST",
+      noAuth: true,
+      body: JSON.stringify({
+        company_name: document.getElementById("regCompanyName").value.trim(),
+        plan: document.getElementById("regPlan").value,
+        admin_name: document.getElementById("regAdminName").value.trim(),
+        email: document.getElementById("regEmail").value.trim(),
+        password: document.getElementById("regPassword").value,
+      }),
+    });
+    completeAuthSuccess(res);
+    toast(`Workspace "${res.user.company_name}" created ✓`);
+  } catch (err) {
+    showAuthOverlay(err.message);
+  }
+};
+
+async function completeAuthSuccess(res) {
+  state.token = res.token;
+  state.user = res.user;
+  localStorage.setItem("iq_auth_token", res.token);
+  state.activeSessionId = null;
+  state.isLiveRunning = false;
+  state.selectedCandidateId = null;
+  state.selectedReportSessionId = null;
+  renderIamIdentityCard();
+  hideAuthOverlay();
+  await bootstrapReferenceData();
+  applyLocaleAndTheme();
+  navigate("today");
+}
+
+window.signOut = async function () {
+  try {
+    await api("/api/auth/logout", { method: "POST" });
+  } catch (_) {}
+  state.token = null;
+  state.user = null;
+  state.activeSessionId = null;
+  state.isLiveRunning = false;
+  state.selectedCandidateId = null;
+  state.selectedReportSessionId = null;
+  localStorage.removeItem("iq_auth_token");
+  localStorage.removeItem("iq_active_session");
+  showAuthOverlay("");
+  toast("Signed out");
+};
+
+window.openIamConsole = function () {
+  state.settingsTab = "iam";
+  navigate("settings");
+};
+
+async function restoreAuthSession() {
+  if (!state.token) {
+    showAuthOverlay("");
+    return false;
+  }
+  try {
+    const res = await api("/api/auth/me");
+    state.user = res.user;
+    renderIamIdentityCard();
+    hideAuthOverlay();
+    return true;
+  } catch (_) {
+    state.token = null;
+    state.user = null;
+    localStorage.removeItem("iq_auth_token");
+    showAuthOverlay("");
+    return false;
+  }
+}
 
 async function bootstrapReferenceData() {
   const [topics, templates, domains] = await Promise.all([
@@ -1560,8 +1592,8 @@ async function renderInterviewsWorkspace(params = {}) {
         </button>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-sm" onclick="openCandidateEditorModal(null)">+ ${ar ? "مرشح جديد" : "Add Candidate"}</button>
-        <button class="btn btn-sm btn-primary" onclick="navigate('start')">▶ ${esc(t("btn_new_interview"))}</button>
+        ${can("candidates:write") ? `<button class="btn btn-sm" onclick="openCandidateEditorModal(null)">+ ${ar ? "مرشح جديد" : "Add Candidate"}</button>` : ""}
+        ${can("interviews:conduct") ? `<button class="btn btn-sm btn-primary" onclick="navigate('start')">▶ ${esc(t("btn_new_interview"))}</button>` : `<span class="badge badge-amber">Read-Only View</span>`}
       </div>
     </div>
     <div id="interviewsBody"></div>
@@ -1681,17 +1713,18 @@ async function renderCandidatesMasterDetail(candidates, sessions) {
             ${cand.notes ? `<div style="font-size:12px;color:var(--text-muted);margin-top:3px;">${esc(cand.notes)}</div>` : ""}
           </div>
           <div style="display:flex;gap:6px;align-items:center;">
-            <button class="btn btn-sm" onclick='openCandidateEditorModal(${JSON.stringify(cand).replace(/'/g, "&#39;")})'>✎ ${ar ? "تعديل" : "Edit"}</button>
+            ${can("candidates:write") ? `<button class="btn btn-sm" onclick='openCandidateEditorModal(${JSON.stringify(cand).replace(/'/g, "&#39;")})'>✎ ${ar ? "تعديل" : "Edit"}</button>` : ""}
+            ${(can("interviews:conduct") || can("candidates:delete")) ? `
             <div class="menu-wrap">
               <button class="btn btn-sm" onclick="toggleMenu('candActionMenu', event)">⋯</button>
               <div class="dropdown-panel hidden" id="candActionMenu">
-                <button class="dropdown-item" onclick="closeAllMenus(); navigate('start')">▶ ${ar ? "بدء مقابلة جديدة" : "Start New Session"}</button>
-                <div class="dropdown-sep"></div>
+                ${can("interviews:conduct") ? `<button class="dropdown-item" onclick="closeAllMenus(); navigate('start')">▶ ${ar ? "بدء مقابلة جديدة" : "Start New Session"}</button>` : ""}
+                ${can("candidates:delete") ? `<div class="dropdown-sep"></div>
                 <button class="dropdown-item danger" onclick="closeAllMenus(); confirmDeleteCandidate('${esc(cand.id)}', '${esc(cand.display_name)}')">
                   🗑 ${ar ? "حذف المرشح وجميع بياناته" : "Delete Candidate & All Data"}
-                </button>
+                </button>` : ""}
               </div>
-            </div>
+            </div>` : ""}
           </div>
         </div>
 
@@ -1914,13 +1947,13 @@ async function renderReportDetailPane(sessions, selectedId) {
               📤 ${ar ? "تصدير التقرير ▾" : "Export ▾"}
             </button>
             <div class="dropdown-panel hidden" id="reportExportMenu">
-              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=html&lang=en" target="_blank">🖨 Print / PDF (English)</a>
-              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=html&lang=ar" target="_blank">🖨 طباعة / PDF (عربي)</a>
+              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=html&lang=en&token=${encodeURIComponent(state.token || "")}" target="_blank">🖨 Print / PDF (English)</a>
+              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=html&lang=ar&token=${encodeURIComponent(state.token || "")}" target="_blank">🖨 طباعة / PDF (عربي)</a>
               <div class="dropdown-sep"></div>
-              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=md&lang=en" download>⬇ Markdown (.md · EN)</a>
-              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=md&lang=ar" download>⬇ Markdown (.md · عربي)</a>
-              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=json&lang=en" download>⬇ JSON (.json)</a>
-              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=csv&lang=en" download>⬇ CSV (.csv)</a>
+              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=md&lang=en&token=${encodeURIComponent(state.token || "")}" download>⬇ Markdown (.md · EN)</a>
+              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=md&lang=ar&token=${encodeURIComponent(state.token || "")}" download>⬇ Markdown (.md · عربي)</a>
+              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=json&lang=en&token=${encodeURIComponent(state.token || "")}" download>⬇ JSON (.json)</a>
+              <a class="dropdown-item" href="/api/sessions/${esc(targetId)}/export?format=csv&lang=en&token=${encodeURIComponent(state.token || "")}" download>⬇ CSV (.csv)</a>
             </div>
           </div>
         </div>
@@ -2234,10 +2267,24 @@ window.openManageTopicsModal = async function () {
    6. SETTINGS SCREEN (Human-Readable Labels, Grouped Cleanly — No Raw Snake_Case!)
    ========================================================================== */
 async function renderSettingsScreen() {
-  const data = await api("/api/settings");
   const ar = isArUi();
   const box = document.getElementById("viewContainer");
+  const tab = state.settingsTab || "thresholds";
 
+  const tabBar = `
+    <div style="display:flex;gap:8px;margin-bottom:18px;border-bottom:1px solid var(--border-subtle);padding-bottom:10px;">
+      <button class="btn ${tab === "thresholds" ? "btn-primary" : "btn-secondary"}" onclick="switchSettingsTab('thresholds')">⚙ ${ar ? "معايير التقييم" : "Scoring Thresholds"}</button>
+      <button class="btn ${tab === "iam" ? "btn-primary" : "btn-secondary"}" onclick="switchSettingsTab('iam')">🔐 ${ar ? "إدارة الهوية والصلاحيات (IAM)" : "IAM · Users, Roles & Audit"}</button>
+    </div>
+  `;
+
+  if (tab === "iam") {
+    await renderIamConsole(box, tabBar, ar);
+    return;
+  }
+
+  const data = await api("/api/settings");
+  const canEdit = can("settings:manage");
   const groups = [
     { id: "roles", title: ar ? "معايير المستويات الوظيفية المقترحة" : "Recommended Role Level Thresholds" },
     { id: "confidence", title: ar ? "قواعد مستوى الثقة في التقييم" : "Assessment Confidence Rules" },
@@ -2254,7 +2301,7 @@ async function renderSettingsScreen() {
           return `
             <div class="form-group">
               <label class="form-label">${esc(label)}</label>
-              <input class="input setting-inp" data-key="${esc(k)}" value="${esc(v)}" />
+              <input class="input setting-inp" data-key="${esc(k)}" value="${esc(v)}" ${canEdit ? "" : "disabled"} />
             </div>`;
         })
         .join("");
@@ -2271,11 +2318,14 @@ async function renderSettingsScreen() {
     .join("");
 
   box.innerHTML = `
+    ${tabBar}
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
       <p style="margin:0;color:var(--text-secondary);font-size:13.5px;">
         ${ar ? "اضبط قواعد التقييم ومستويات الثقة بما يتناسب مع معايير فريقك." : "Tune role thresholds, confidence criteria, and divergence notices to match your hiring bar."}
       </p>
-      <button class="btn btn-primary" id="saveSettingsBtn">✓ ${ar ? "حفظ الإعدادات" : "Save Settings"}</button>
+      ${canEdit
+        ? `<button class="btn btn-primary" id="saveSettingsBtn">✓ ${ar ? "حفظ الإعدادات" : "Save Settings"}</button>`
+        : `<span class="badge badge-amber">Read-Only (${esc(state.user?.role || "")})</span>`}
     </div>
 
     <div class="cockpit-grid">
@@ -2289,7 +2339,7 @@ async function renderSettingsScreen() {
     </div>
   `;
 
-  document.getElementById("saveSettingsBtn").addEventListener("click", async () => {
+  document.getElementById("saveSettingsBtn")?.addEventListener("click", async () => {
     const map = {};
     document.querySelectorAll(".setting-inp").forEach((el) => {
       map[el.getAttribute("data-key")] = el.value.trim();
@@ -2298,6 +2348,241 @@ async function renderSettingsScreen() {
     toast(ar ? "تم حفظ الإعدادات ✓" : "Settings saved ✓");
   });
 }
+
+window.switchSettingsTab = function (tab) {
+  state.settingsTab = tab;
+  renderSettingsScreen();
+};
+
+async function renderIamConsole(box, tabBar, ar) {
+  const rolesData = await api("/api/iam/roles");
+  const isAdmin = can("iam:manage");
+
+  let usersHtml = "";
+  let auditHtml = "";
+
+  if (isAdmin) {
+    const [users, audits] = await Promise.all([api("/api/iam/users"), api("/api/iam/audit")]);
+
+    const userRows = users
+      .map((u) => {
+        const isSelf = state.user && u.id === state.user.user_id;
+        return `
+          <tr>
+            <td>
+              <strong>${esc(u.name)}</strong> ${isSelf ? `<span class="badge badge-accent" style="font-size:10px;">YOU</span>` : ""}
+              <div style="font-size:11.5px;color:var(--text-muted);">${esc(u.email || "—")}</div>
+            </td>
+            <td>
+              <select class="select" style="padding:4px 8px;font-size:12px;width:140px;" onchange="updateIamUserRole('${esc(u.id)}', this.value)">
+                <option value="admin" ${u.role === "admin" ? "selected" : ""}>Admin</option>
+                <option value="interviewer" ${u.role === "interviewer" ? "selected" : ""}>Interviewer</option>
+                <option value="viewer" ${u.role === "viewer" ? "selected" : ""}>Viewer</option>
+              </select>
+            </td>
+            <td>
+              <span class="badge ${u.is_active ? "badge-emerald" : "badge-rose"}">${u.is_active ? "Active" : "Disabled"}</span>
+            </td>
+            <td style="font-size:12px;color:var(--text-muted);">${u.last_login_at ? esc(u.last_login_at.slice(0, 16).replace("T", " ")) : "Never"}</td>
+            <td>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-sm btn-secondary" onclick="toggleIamUserActive('${esc(u.id)}', ${!u.is_active})">${u.is_active ? "Disable" : "Enable"}</button>
+                <button class="btn btn-sm btn-ghost" onclick="openResetPasswordModal('${esc(u.id)}', '${esc(u.name)}')">🔑 Reset PW</button>
+              </div>
+            </td>
+          </tr>`;
+      })
+      .join("");
+
+    usersHtml = `
+      <div class="panel" style="margin-bottom:18px;">
+        <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;">
+          <div>
+            <h3 class="panel-title">👥 ${ar ? "المستخدمون والأدوار" : "Workspace Users & Roles"} (${users.length})</h3>
+            <div style="font-size:12px;color:var(--text-muted);">Tenant: <strong>${esc(state.user.company_name)}</strong> · Plan: ${esc(state.user.company_plan.toUpperCase())}</div>
+          </div>
+          <button class="btn btn-primary btn-sm" onclick="openCreateIamUserModal()">+ ${ar ? "إضافة مستخدم" : "Add User"}</button>
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="data-table">
+            <thead>
+              <tr><th>User</th><th>Role</th><th>Status</th><th>Last Login</th><th>Actions</th></tr>
+            </thead>
+            <tbody>${userRows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    const auditRows = audits
+      .slice(0, 25)
+      .map(
+        (a) => `
+        <tr>
+          <td style="font-size:11.5px;color:var(--text-muted);white-space:nowrap;">${esc(a.created_at.slice(0, 19).replace("T", " "))}</td>
+          <td><strong>${esc(a.actor_name)}</strong> <span class="badge" style="font-size:10px;">${esc(a.actor_role)}</span></td>
+          <td><span class="badge badge-accent" style="font-size:10.5px;">${esc(a.action)}</span></td>
+          <td style="font-size:12.5px;">${esc(a.details)}</td>
+        </tr>`
+      )
+      .join("");
+
+    auditHtml = `
+      <div class="panel">
+        <div class="panel-header">
+          <h3 class="panel-title">📜 ${ar ? "سجل الأمان والتدقيق" : "Security Audit Log"} (${audits.length})</h3>
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="data-table">
+            <thead>
+              <tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Details</th></tr>
+            </thead>
+            <tbody>${auditRows || `<tr><td colspan="4" style="color:var(--text-muted);">No audit events yet.</td></tr>`}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  } else {
+    usersHtml = `
+      <div class="panel" style="margin-bottom:18px;">
+        <h3 class="panel-title">🔐 Your Identity & Permissions</h3>
+        <p style="color:var(--text-secondary);font-size:13.5px;margin-top:6px;">
+          Signed in as <strong>${esc(state.user.name)}</strong> (${esc(state.user.email)}) in <strong>${esc(state.user.company_name)}</strong> with role <span class="badge badge-emerald">${esc(state.user.role.toUpperCase())}</span>.
+          User management & audit logs require the <strong>Admin</strong> role.
+        </p>
+      </div>
+    `;
+  }
+
+  const roleCards = (rolesData.roles || [])
+    .map(
+      (r) => `
+      <div class="lang-box" style="margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <strong>${esc(r.label)}</strong>
+          <span class="badge ${r.role === "admin" ? "badge-accent" : r.role === "interviewer" ? "badge-emerald" : "badge-amber"}">${esc(r.role.toUpperCase())}</span>
+        </div>
+        <p style="margin:4px 0 8px;font-size:12.5px;color:var(--text-secondary);">${esc(r.description)}</p>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;">
+          ${r.permissions.map((p) => `<code style="font-size:11px;padding:2px 6px;border-radius:6px;background:var(--bg-surface);border:1px solid var(--border-subtle);">${esc(p)}</code>`).join("")}
+        </div>
+      </div>`
+    )
+    .join("");
+
+  box.innerHTML = `
+    ${tabBar}
+    ${usersHtml}
+    <div class="panel" style="margin-bottom:18px;">
+      <div class="panel-header">
+        <h3 class="panel-title">🛡 ${ar ? "مصفوفة الصلاحيات حسب الدور (RBAC)" : "Role-Based Access Control (RBAC) Matrix"}</h3>
+      </div>
+      ${roleCards}
+    </div>
+    ${auditHtml}
+  `;
+}
+
+window.openCreateIamUserModal = function () {
+  openModal(
+    "Add Workspace User (IAM)",
+    `
+    <div class="form-group">
+      <label class="form-label">Full Name</label>
+      <input class="input" id="iamNewName" placeholder="e.g. Eng. Omar Khaled" />
+    </div>
+    <div class="form-group">
+      <label class="form-label">Work Email</label>
+      <input class="input" id="iamNewEmail" type="email" placeholder="omar@acme.dev" />
+    </div>
+    <div class="grid-2">
+      <div class="form-group">
+        <label class="form-label">Role</label>
+        <select class="select" id="iamNewRole">
+          <option value="interviewer">Interviewer</option>
+          <option value="viewer">Viewer (Hiring Manager)</option>
+          <option value="admin">Company Admin</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Temporary Password</label>
+        <input class="input" id="iamNewPassword" type="password" placeholder="Min 6 chars" />
+      </div>
+    </div>
+    <button class="btn btn-primary" id="iamCreateSubmitBtn">Create User</button>
+    `
+  );
+  document.getElementById("iamCreateSubmitBtn").addEventListener("click", async () => {
+    try {
+      await api("/api/iam/users", {
+        method: "POST",
+        body: JSON.stringify({
+          name: document.getElementById("iamNewName").value.trim(),
+          email: document.getElementById("iamNewEmail").value.trim(),
+          role: document.getElementById("iamNewRole").value,
+          password: document.getElementById("iamNewPassword").value,
+        }),
+      });
+      closeModal();
+      toast("User created ✓");
+      renderSettingsScreen();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+};
+
+window.updateIamUserRole = async function (userId, role) {
+  try {
+    await api(`/api/iam/users/${encodeURIComponent(userId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ role }),
+    });
+    toast(`Role updated to ${role} ✓`);
+    renderSettingsScreen();
+  } catch (err) {
+    toast(err.message);
+    renderSettingsScreen();
+  }
+};
+
+window.toggleIamUserActive = async function (userId, isActive) {
+  try {
+    await api(`/api/iam/users/${encodeURIComponent(userId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ is_active: isActive }),
+    });
+    toast(isActive ? "User enabled ✓" : "User disabled & sessions revoked ✓");
+    renderSettingsScreen();
+  } catch (err) {
+    toast(err.message);
+  }
+};
+
+window.openResetPasswordModal = function (userId, name) {
+  openModal(
+    `Reset Password · ${name}`,
+    `
+    <div class="form-group">
+      <label class="form-label">New Password (min 6 chars)</label>
+      <input class="input" id="iamResetPwInput" type="password" placeholder="••••••••" />
+    </div>
+    <button class="btn btn-primary" id="iamResetPwBtn">Update Password</button>
+    `
+  );
+  document.getElementById("iamResetPwBtn").addEventListener("click", async () => {
+    try {
+      await api(`/api/iam/users/${encodeURIComponent(userId)}`, {
+        method: "PUT",
+        body: JSON.stringify({ password: document.getElementById("iamResetPwInput").value }),
+      });
+      closeModal();
+      toast("Password updated ✓");
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+};
 
 /* ==========================================================================
    MODALS (Manual Picker, Ad-Hoc, Business Domain, System Design, Wrap-Up, Editor, Import)
@@ -2753,28 +3038,6 @@ window.openImportBankModal = function () {
    ========================================================================== */
 document.addEventListener("DOMContentLoaded", async () => {
   applyLocaleAndTheme();
-  await loadSaasContext();
-  await bootstrapReferenceData();
-
-  document.getElementById("companySelect")?.addEventListener("change", async (e) => {
-    state.companyId = e.target.value;
-    localStorage.setItem("iq_company_id", state.companyId);
-    state.activeSessionId = null;
-    state.isLiveRunning = false;
-    state.selectedCandidateId = null;
-    state.selectedReportSessionId = null;
-    await loadSaasContext();
-    await bootstrapReferenceData();
-    applyLocaleAndTheme();
-    navigate("today");
-  });
-
-  document.getElementById("interviewerSelect")?.addEventListener("change", (e) => {
-    state.interviewerId = e.target.value;
-    localStorage.setItem("iq_interviewer_id", state.interviewerId);
-    const iv = state.interviewers.find((i) => i.id === state.interviewerId);
-    if (iv) toast(`Active interviewer: ${iv.display_name}`);
-  });
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => navigate(btn.getAttribute("data-view")));
@@ -2842,5 +3105,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
-  navigate("today");
+  const signedIn = await restoreAuthSession();
+  if (signedIn) {
+    await bootstrapReferenceData();
+    navigate("today");
+  }
 });

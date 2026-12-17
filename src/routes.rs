@@ -26,24 +26,28 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-fn tenant_context(headers: &HeaderMap) -> (String, String) {
-    let company_id = headers
-        .get("x-company-id")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "default-company".to_string());
-    let interviewer_id = headers
-        .get("x-interviewer-id")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "default-interviewer".to_string());
-    (company_id, interviewer_id)
+fn ensure_session_tenant(conn: &Connection, session_id: &str, company_id: &str) -> AppResult<()> {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM interview_session WHERE id = ?1 AND company_id = ?2",
+        params![session_id, company_id],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        return Err(AppError::NotFound(format!("Session {session_id} not found")));
+    }
+    Ok(())
 }
 
 pub fn api_router(pool: DbPool) -> Router {
     Router::new()
+        .route("/api/auth/login", post(auth_login))
+        .route("/api/auth/register", post(auth_register))
+        .route("/api/auth/logout", post(auth_logout))
+        .route("/api/auth/me", get(auth_me))
+        .route("/api/iam/roles", get(iam_roles))
+        .route("/api/iam/users", get(iam_list_users).post(iam_create_user))
+        .route("/api/iam/users/:id", put(iam_update_user))
+        .route("/api/iam/audit", get(iam_list_audit))
         .route("/api/companies", get(list_companies).post(create_company))
         .route("/api/interviewers", get(list_interviewers).post(create_interviewer))
         .route("/api/dashboard", get(get_dashboard))
@@ -80,13 +84,444 @@ pub fn api_router(pool: DbPool) -> Router {
         .with_state(pool)
 }
 
-async fn list_companies(State(pool): State<DbPool>) -> AppResult<Json<Vec<CompanyDto>>> {
+async fn auth_login(
+    State(pool): State<DbPool>,
+    Json(req): Json<LoginReq>,
+) -> AppResult<Json<Value>> {
+    let email = req.email.trim().to_lowercase();
+    if email.is_empty() || req.password.is_empty() {
+        return Err(AppError::Validation("Email and password are required".into()));
+    }
     let conn = pool.conn.lock().unwrap();
+    let row: Option<(String, String, String, String, String, String, String, String, i64)> = conn
+        .query_row(
+            "SELECT u.id, u.company_id, c.name, c.plan, u.display_name, u.email, u.role, u.password_hash, u.is_active
+             FROM interviewer u
+             JOIN company c ON c.id = u.company_id
+             WHERE lower(u.email) = ?1",
+            params![email],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            },
+        )
+        .ok();
+
+    let (user_id, company_id, company_name, company_plan, name, stored_email, role, pw_hash, is_active) =
+        row.ok_or_else(|| AppError::Unauthorized("Invalid email or password".into()))?;
+
+    if is_active == 0 {
+        return Err(AppError::Forbidden("This account has been disabled by your administrator".into()));
+    }
+    if !crate::iam::verify_password(&req.password, &pw_hash) {
+        return Err(AppError::Unauthorized("Invalid email or password".into()));
+    }
+
+    let (token, expires_at) = crate::iam::issue_session_token(&conn, &user_id, &company_id)?;
+    crate::iam::record_audit(
+        &conn,
+        &company_id,
+        Some(&user_id),
+        &name,
+        &role,
+        "LOGIN",
+        "auth_session",
+        Some(&user_id),
+        &format!("Signed in ({})", stored_email),
+    );
+    let user = crate::iam::AuthUser {
+        user_id,
+        company_id,
+        company_name,
+        company_plan,
+        name,
+        email: stored_email,
+        permissions: crate::iam::permissions_for_role(&role),
+        role,
+    };
+    Ok(Json(json!({
+        "token": token,
+        "expires_at": expires_at,
+        "user": user
+    })))
+}
+
+async fn auth_register(
+    State(pool): State<DbPool>,
+    Json(req): Json<RegisterCompanyReq>,
+) -> AppResult<Json<Value>> {
+    let company_name = req.company_name.trim().to_string();
+    let admin_name = req.admin_name.trim().to_string();
+    let email = req.email.trim().to_lowercase();
+    if company_name.is_empty() || admin_name.is_empty() || email.is_empty() {
+        return Err(AppError::Validation("Company name, admin name, and email are required".into()));
+    }
+    if !email.contains('@') {
+        return Err(AppError::Validation("Please enter a valid email address".into()));
+    }
+    if req.password.len() < 6 {
+        return Err(AppError::Validation("Password must be at least 6 characters".into()));
+    }
+
+    let conn = pool.conn.lock().unwrap();
+    let dup: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM interviewer WHERE lower(email) = ?1",
+        params![email],
+        |r| r.get(0),
+    )?;
+    if dup > 0 {
+        return Err(AppError::Validation("An account with this email already exists".into()));
+    }
+
+    let company_id = new_id();
+    let base_slug = sanitize_slug(&company_name);
+    let slug_exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM company WHERE slug = ?1",
+        params![base_slug],
+        |r| r.get(0),
+    )?;
+    let slug = if slug_exists > 0 {
+        format!("{}-{}", base_slug, &company_id[..6])
+    } else {
+        base_slug
+    };
+    let user_id = new_id();
+    let now = now_iso();
+    let pw_hash = crate::iam::hash_password(&req.password);
+
+    conn.execute(
+        "INSERT INTO company (id, slug, name, plan, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![company_id, slug, company_name, req.plan, now],
+    )?;
+    conn.execute(
+        "INSERT INTO interviewer (id, company_id, display_name, email, role, preferred_lang, password_hash, is_active, created_at)
+         VALUES (?1, ?2, ?3, ?4, 'admin', 'both', ?5, 1, ?6)",
+        params![user_id, company_id, admin_name, email, pw_hash, now],
+    )?;
+
+    let (token, expires_at) = crate::iam::issue_session_token(&conn, &user_id, &company_id)?;
+    crate::iam::record_audit(
+        &conn,
+        &company_id,
+        Some(&user_id),
+        &admin_name,
+        crate::iam::ROLE_ADMIN,
+        "COMPANY_REGISTERED",
+        "company",
+        Some(&company_id),
+        &format!("Created company '{}' ({})", company_name, req.plan),
+    );
+    let user = crate::iam::AuthUser {
+        user_id,
+        company_id,
+        company_name,
+        company_plan: req.plan,
+        name: admin_name,
+        email,
+        role: crate::iam::ROLE_ADMIN.to_string(),
+        permissions: crate::iam::permissions_for_role(crate::iam::ROLE_ADMIN),
+    };
+    Ok(Json(json!({
+        "token": token,
+        "expires_at": expires_at,
+        "user": user
+    })))
+}
+
+async fn auth_logout(State(pool): State<DbPool>, headers: HeaderMap) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    if let Some(raw_token) = crate::iam::extract_bearer_token(&headers, None) {
+        if let Ok(auth) = crate::iam::authenticate(&conn, &headers, None) {
+            crate::iam::record_audit(
+                &conn,
+                &auth.company_id,
+                Some(&auth.user_id),
+                &auth.name,
+                &auth.role,
+                "LOGOUT",
+                "auth_session",
+                Some(&auth.user_id),
+                "Signed out",
+            );
+        }
+        let token_hash = crate::iam::sha256_hex(&raw_token);
+        conn.execute(
+            "UPDATE auth_session SET revoked_at = ?2 WHERE token_hash = ?1",
+            params![token_hash, now_iso()],
+        )?;
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn auth_me(State(pool): State<DbPool>, headers: HeaderMap) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let user = crate::iam::authenticate(&conn, &headers, None)?;
+    Ok(Json(json!({ "user": user })))
+}
+
+async fn iam_roles(State(pool): State<DbPool>, headers: HeaderMap) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let _auth = crate::iam::authenticate(&conn, &headers, None)?;
+    Ok(Json(json!({
+        "roles": [
+            {
+                "role": "admin",
+                "label": "Company Admin",
+                "description": "Full workspace control: IAM users & roles, settings, question bank, candidates, interviews, reports & audit log.",
+                "permissions": crate::iam::permissions_for_role("admin")
+            },
+            {
+                "role": "interviewer",
+                "label": "Interviewer",
+                "description": "Conduct & resume interviews, add/edit candidates & questions, view & export reports. Cannot delete records or manage IAM/settings.",
+                "permissions": crate::iam::permissions_for_role("interviewer")
+            },
+            {
+                "role": "viewer",
+                "label": "Hiring Manager (Viewer)",
+                "description": "Read-only access to candidates, interview history, evidence reports, exports, and question library.",
+                "permissions": crate::iam::permissions_for_role("viewer")
+            }
+        ]
+    })))
+}
+
+async fn iam_list_users(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Vec<IamUserDto>>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_IAM_MANAGE)?;
     let mut stmt = conn.prepare(
-        "SELECT id, slug, name, plan, created_at FROM company ORDER BY created_at ASC",
+        "SELECT id, company_id, display_name, email, role, is_active, last_login_at, created_at
+         FROM interviewer WHERE company_id = ?1 ORDER BY created_at ASC",
     )?;
     let list = stmt
-        .query_map([], |r| {
+        .query_map(params![auth.company_id], |r| {
+            Ok(IamUserDto {
+                id: r.get(0)?,
+                company_id: r.get(1)?,
+                name: r.get(2)?,
+                email: r.get(3)?,
+                role: r.get(4)?,
+                is_active: r.get::<_, i64>(5)? != 0,
+                last_login_at: r.get(6)?,
+                created_at: r.get(7)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(list))
+}
+
+async fn iam_create_user(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Json(req): Json<CreateIamUserReq>,
+) -> AppResult<Json<IamUserDto>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_IAM_MANAGE)?;
+
+    let name = req.name.trim().to_string();
+    let email = req.email.trim().to_lowercase();
+    let role = req.role.trim().to_lowercase();
+    if name.is_empty() || email.is_empty() || !email.contains('@') {
+        return Err(AppError::Validation("Valid name and email are required".into()));
+    }
+    if req.password.len() < 6 {
+        return Err(AppError::Validation("Password must be at least 6 characters".into()));
+    }
+    if !crate::iam::is_valid_role(&role) {
+        return Err(AppError::Validation("Role must be admin, interviewer, or viewer".into()));
+    }
+    let dup: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM interviewer WHERE lower(email) = ?1",
+        params![email],
+        |r| r.get(0),
+    )?;
+    if dup > 0 {
+        return Err(AppError::Validation("An account with this email already exists".into()));
+    }
+
+    let id = new_id();
+    let now = now_iso();
+    let pw_hash = crate::iam::hash_password(&req.password);
+    conn.execute(
+        "INSERT INTO interviewer (id, company_id, display_name, email, role, preferred_lang, password_hash, is_active, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'both', ?6, 1, ?7)",
+        params![id, auth.company_id, name, email, role, pw_hash, now],
+    )?;
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "USER_CREATED",
+        "user",
+        Some(&id),
+        &format!("Created {} ({}) with role {}", name, email, role),
+    );
+    Ok(Json(IamUserDto {
+        id,
+        company_id: auth.company_id,
+        name,
+        email,
+        role,
+        is_active: true,
+        last_login_at: None,
+        created_at: now,
+    }))
+}
+
+async fn iam_update_user(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Path(target_id): Path<String>,
+    Json(req): Json<UpdateIamUserReq>,
+) -> AppResult<Json<IamUserDto>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_IAM_MANAGE)?;
+
+    let existing: Option<(String, String, String, i64, Option<String>, String)> = conn
+        .query_row(
+            "SELECT display_name, email, role, is_active, last_login_at, created_at
+             FROM interviewer WHERE id = ?1 AND company_id = ?2",
+            params![target_id, auth.company_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .ok();
+    let (old_name, email, old_role, old_active, last_login_at, created_at) = existing
+        .ok_or_else(|| AppError::NotFound(format!("User {target_id} not found")))?;
+
+    let new_name = req
+        .name
+        .as_deref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(old_name);
+    let new_role = req
+        .role
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_else(|| old_role.clone());
+    if !crate::iam::is_valid_role(&new_role) {
+        return Err(AppError::Validation("Role must be admin, interviewer, or viewer".into()));
+    }
+    let new_active = req.is_active.unwrap_or(old_active != 0);
+
+    // Prevent locking out the last active company admin
+    if old_role == "admin" && (new_role != "admin" || !new_active) {
+        let other_admins: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM interviewer WHERE company_id = ?1 AND role = 'admin' AND is_active = 1 AND id != ?2",
+            params![auth.company_id, target_id],
+            |r| r.get(0),
+        )?;
+        if other_admins == 0 {
+            return Err(AppError::Validation(
+                "Cannot demote or disable the last active company admin".into(),
+            ));
+        }
+    }
+
+    conn.execute(
+        "UPDATE interviewer SET display_name = ?2, role = ?3, is_active = ?4 WHERE id = ?1",
+        params![target_id, new_name, new_role, if new_active { 1 } else { 0 }],
+    )?;
+    if let Some(pw) = req.password.as_deref().filter(|s| !s.is_empty()) {
+        if pw.len() < 6 {
+            return Err(AppError::Validation("New password must be at least 6 characters".into()));
+        }
+        let pw_hash = crate::iam::hash_password(pw);
+        conn.execute(
+            "UPDATE interviewer SET password_hash = ?2 WHERE id = ?1",
+            params![target_id, pw_hash],
+        )?;
+    }
+    if !new_active {
+        conn.execute(
+            "UPDATE auth_session SET revoked_at = ?2 WHERE user_id = ?1 AND revoked_at IS NULL",
+            params![target_id, now_iso()],
+        )?;
+    }
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "USER_UPDATED",
+        "user",
+        Some(&target_id),
+        &format!(
+            "Updated {} ({}): role {} -> {}, active={}",
+            new_name, email, old_role, new_role, new_active
+        ),
+    );
+    Ok(Json(IamUserDto {
+        id: target_id,
+        company_id: auth.company_id,
+        name: new_name,
+        email,
+        role: new_role,
+        is_active: new_active,
+        last_login_at,
+        created_at,
+    }))
+}
+
+async fn iam_list_audit(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Vec<AuditLogDto>>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_IAM_MANAGE)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, company_id, actor_user_id, actor_name, actor_role, action, target_type, target_id, details, created_at
+         FROM audit_log WHERE company_id = ?1 ORDER BY created_at DESC LIMIT 100",
+    )?;
+    let list = stmt
+        .query_map(params![auth.company_id], |r| {
+            Ok(AuditLogDto {
+                id: r.get(0)?,
+                company_id: r.get(1)?,
+                actor_user_id: r.get(2)?,
+                actor_name: r.get(3)?,
+                actor_role: r.get(4)?,
+                action: r.get(5)?,
+                target_type: r.get(6)?,
+                target_id: r.get(7)?,
+                details: r.get(8)?,
+                created_at: r.get(9)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(list))
+}
+
+async fn list_companies(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Vec<CompanyDto>>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, slug, name, plan, created_at FROM company WHERE id = ?1 ORDER BY created_at ASC",
+    )?;
+    let list = stmt
+        .query_map(params![auth.company_id], |r| {
             Ok(CompanyDto {
                 id: r.get(0)?,
                 slug: r.get(1)?,
@@ -101,8 +536,12 @@ async fn list_companies(State(pool): State<DbPool>) -> AppResult<Json<Vec<Compan
 
 async fn create_company(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Json(req): Json<CreateCompanyReq>,
 ) -> AppResult<Json<CompanyDto>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_IAM_MANAGE)?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::Validation("Company name is required".into()));
@@ -114,12 +553,10 @@ async fn create_company(
     };
     let id = new_id();
     let now = now_iso();
-    let conn = pool.conn.lock().unwrap();
     conn.execute(
         "INSERT INTO company (id, slug, name, plan, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![id, slug, name, req.plan, now],
     )?;
-    // Seed a default interviewer for the new SaaS tenant
     conn.execute(
         "INSERT INTO interviewer (id, company_id, display_name, email, role, preferred_lang, created_at)
          VALUES (?1, ?2, ?3, '', 'admin', 'both', ?4)",
@@ -138,14 +575,14 @@ async fn list_interviewers(
     State(pool): State<DbPool>,
     headers: HeaderMap,
 ) -> AppResult<Json<Vec<InterviewerDto>>> {
-    let (company_id, _) = tenant_context(&headers);
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
     let mut stmt = conn.prepare(
         "SELECT id, company_id, display_name, email, role, preferred_lang, created_at
-         FROM interviewer WHERE company_id = ?1 ORDER BY created_at ASC",
+         FROM interviewer WHERE company_id = ?1 AND is_active = 1 ORDER BY created_at ASC",
     )?;
     let list = stmt
-        .query_map(params![company_id], |r| {
+        .query_map(params![auth.company_id], |r| {
             Ok(InterviewerDto {
                 id: r.get(0)?,
                 company_id: r.get(1)?,
@@ -165,22 +602,23 @@ async fn create_interviewer(
     headers: HeaderMap,
     Json(req): Json<CreateInterviewerReq>,
 ) -> AppResult<Json<InterviewerDto>> {
-    let (company_id, _) = tenant_context(&headers);
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_IAM_MANAGE)?;
     let name = req.display_name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::Validation("Interviewer name is required".into()));
     }
     let id = new_id();
     let now = now_iso();
-    let conn = pool.conn.lock().unwrap();
     conn.execute(
         "INSERT INTO interviewer (id, company_id, display_name, email, role, preferred_lang, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 'both', ?6)",
-        params![id, company_id, name, req.email.trim(), req.role.trim(), now],
+        params![id, auth.company_id, name, req.email.trim(), req.role.trim(), now],
     )?;
     Ok(Json(InterviewerDto {
         id,
-        company_id,
+        company_id: auth.company_id,
         display_name: name,
         email: req.email.trim().to_string(),
         role: req.role.trim().to_string(),
@@ -190,8 +628,9 @@ async fn create_interviewer(
 }
 
 async fn get_dashboard(State(pool): State<DbPool>, headers: HeaderMap) -> AppResult<Json<Value>> {
-    let (company_id, _) = tenant_context(&headers);
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let company_id = auth.company_id;
     let total_questions: i64 = conn.query_row(
         "SELECT COUNT(*) FROM question WHERE status != 'retired' AND (company_id = 'global' OR company_id = ?1)",
         params![company_id],
@@ -345,6 +784,7 @@ fn default_cat() -> String {
 
 async fn create_topic(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Json(req): Json<CreateTopicReq>,
 ) -> AppResult<Json<Value>> {
     let slug = sanitize_slug(&req.slug);
@@ -354,6 +794,8 @@ async fn create_topic(
         ));
     }
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
     let id = format!("topic-{slug}");
     conn.execute(
         "INSERT INTO topic (id, slug, name_en, name_ar, category, display_order, is_optional)
@@ -379,6 +821,7 @@ struct CreateSubtopicReq {
 
 async fn create_subtopic(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(topic_slug): Path<String>,
     Json(req): Json<CreateSubtopicReq>,
 ) -> AppResult<Json<Value>> {
@@ -389,6 +832,8 @@ async fn create_subtopic(
         ));
     }
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
     let topic_id: String = conn
         .query_row(
             "SELECT id FROM topic WHERE slug = ?1",
@@ -554,29 +999,60 @@ async fn get_question(
 
 async fn upsert_question(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Json(q): Json<QuestionSpec>,
 ) -> AppResult<Json<Value>> {
     let mut conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
     let report = import_questions_into_db(&mut conn, &[q.clone()], true)?;
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "QUESTION_SAVED",
+        "question",
+        Some(&q.id),
+        &format!("Saved question {}", q.id),
+    );
     Ok(Json(json!({"id": q.id, "validation": report})))
 }
 
 async fn update_question(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(mut q): Json<QuestionSpec>,
 ) -> AppResult<Json<Value>> {
     q.id = id.clone();
     let mut conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
     let report = import_questions_into_db(&mut conn, &[q], true)?;
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "QUESTION_UPDATED",
+        "question",
+        Some(&id),
+        &format!("Updated question {}", id),
+    );
     Ok(Json(json!({"id": id, "validation": report})))
 }
 
 async fn retire_question(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_DELETE)?;
     let changed = conn.execute(
         "UPDATE question SET status = 'retired', updated_at = ?1 WHERE id = ?2",
         params![now_iso(), id],
@@ -584,14 +1060,28 @@ async fn retire_question(
     if changed == 0 {
         return Err(AppError::NotFound(format!("Question '{id}' not found")));
     }
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "QUESTION_RETIRED",
+        "question",
+        Some(&id),
+        &format!("Retired question {}", id),
+    );
     Ok(Json(json!({"id": id, "status": "retired"})))
 }
 
 async fn mark_question_reviewed(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
     let changed = conn.execute(
         "UPDATE question SET status = 'reviewed', needs_verification = 0, ar_needs_review = 0, updated_at = ?1 WHERE id = ?2",
         params![now_iso(), id],
@@ -617,6 +1107,7 @@ struct ImportBankReq {
 
 async fn import_questions_api(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Json(req): Json<ImportBankReq>,
 ) -> AppResult<Json<Value>> {
     let parsed = match req.format.to_lowercase().as_str() {
@@ -630,6 +1121,8 @@ async fn import_questions_api(
         }
     };
     let mut conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
     let report = import_questions_into_db(&mut conn, &parsed, true)?;
     Ok(Json(json!({
         "imported": parsed.len(),
@@ -697,8 +1190,9 @@ async fn list_candidates(
     State(pool): State<DbPool>,
     headers: HeaderMap,
 ) -> AppResult<Json<Vec<CandidateDto>>> {
-    let (company_id, _) = tenant_context(&headers);
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let company_id = auth.company_id;
     let mut stmt = conn.prepare(
         "SELECT c.id, c.display_name, c.target_role, c.years_experience, c.reference_code, c.notes, c.created_at,
                 (SELECT COUNT(*) FROM interview_session s WHERE s.candidate_id = c.id)
@@ -729,8 +1223,10 @@ async fn create_candidate(
     if req.display_name.trim().is_empty() {
         return Err(AppError::Validation("Candidate name/alias is required".into()));
     }
-    let (company_id, _) = tenant_context(&headers);
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_CANDIDATES_WRITE)?;
+    let company_id = auth.company_id.clone();
     let id = new_id();
     let now = now_iso();
     let role = if req.target_role.trim().is_empty() {
@@ -773,8 +1269,10 @@ async fn update_candidate(
     if req.display_name.trim().is_empty() {
         return Err(AppError::Validation("Candidate name/alias is required".into()));
     }
-    let (company_id, _) = tenant_context(&headers);
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_CANDIDATES_WRITE)?;
+    let company_id = auth.company_id.clone();
     let role = if req.target_role.trim().is_empty() {
         "senior".to_string()
     } else {
@@ -820,8 +1318,9 @@ async fn get_candidate_history(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    let (company_id, _) = tenant_context(&headers);
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let company_id = auth.company_id;
     let cand = conn
         .query_row(
             "SELECT id, display_name, target_role, years_experience, reference_code, notes, created_at
@@ -970,8 +1469,10 @@ async fn delete_candidate(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    let (company_id, _) = tenant_context(&headers);
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_CANDIDATES_DELETE)?;
+    let company_id = auth.company_id.clone();
     let deleted = conn.execute(
         "DELETE FROM candidate WHERE id = ?1 AND company_id = ?2",
         params![id, company_id],
@@ -979,6 +1480,17 @@ async fn delete_candidate(
     if deleted == 0 {
         return Err(AppError::NotFound(format!("Candidate '{id}' not found")));
     }
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "CANDIDATE_DELETED",
+        "candidate",
+        Some(&id),
+        &format!("Deleted candidate {}", id),
+    );
     Ok(Json(json!({"deleted": id})))
 }
 
@@ -986,8 +1498,9 @@ async fn list_sessions(
     State(pool): State<DbPool>,
     headers: HeaderMap,
 ) -> AppResult<Json<Vec<Value>>> {
-    let (company_id, _) = tenant_context(&headers);
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let company_id = auth.company_id;
     let mut stmt = conn.prepare(
         "SELECT s.id, s.candidate_id, c.display_name, s.target_role, s.status, s.feeling_score,
                 s.final_recommendation, s.started_at, s.completed_at, s.elapsed_sec,
@@ -1028,8 +1541,11 @@ async fn start_session(
     headers: HeaderMap,
     Json(req): Json<StartSessionReq>,
 ) -> AppResult<Json<Value>> {
-    let (company_id, interviewer_id) = tenant_context(&headers);
     let mut conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+    let company_id = auth.company_id.clone();
+    let interviewer_id = auth.user_id.clone();
     let cand_exists: i64 = conn.query_row(
         "SELECT COUNT(*) FROM candidate WHERE id = ?1 AND company_id = ?2",
         params![req.candidate_id, company_id],
@@ -1173,15 +1689,29 @@ async fn start_session(
         }
     }
 
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "SESSION_STARTED",
+        "interview_session",
+        Some(&session_id),
+        &format!("Started {} interview for candidate {}", role, req.candidate_id),
+    );
     let detail = build_session_detail(&conn, &session_id)?;
     Ok(Json(detail))
 }
 
 async fn get_session_detail(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    ensure_session_tenant(&conn, &id, &auth.company_id)?;
     let detail = build_session_detail(&conn, &id)?;
     Ok(Json(detail))
 }
@@ -1474,10 +2004,14 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
 
 async fn ask_session_question(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(session_id): Path<String>,
     Json(req): Json<AskQuestionReq>,
 ) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+    ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
     let order: i32 = conn.query_row(
         "SELECT COALESCE(MAX(display_order), 0) + 1 FROM session_question WHERE session_id = ?1",
         params![session_id],
@@ -1596,6 +2130,7 @@ async fn ask_session_question(
 
 async fn evaluate_session_question(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path((session_id, sq_id)): Path<(String, String)>,
     Json(req): Json<EvaluateAnswerReq>,
 ) -> AppResult<Json<Value>> {
@@ -1603,6 +2138,9 @@ async fn evaluate_session_question(
         return Err(AppError::Validation("Score must be between 1 and 6".into()));
     }
     let mut conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+    ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
     let (topic_id, snap_str): (String, String) = conn
         .query_row(
             "SELECT topic_id, snapshot_json FROM session_question WHERE id = ?1 AND session_id = ?2",
@@ -1740,10 +2278,14 @@ struct AutosaveNotesReq {
 
 async fn autosave_question_notes(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path((session_id, sq_id)): Path<(String, String)>,
     Json(req): Json<AutosaveNotesReq>,
 ) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+    ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
     if let Some(el) = req.elapsed_sec {
         conn.execute(
             "UPDATE interview_session SET elapsed_sec = ?1 WHERE id = ?2",
@@ -1766,10 +2308,14 @@ async fn autosave_question_notes(
 
 async fn update_incident_steps(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path((session_id, sq_id)): Path<(String, String)>,
     Json(req): Json<UpdateStepProgressReq>,
 ) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+    ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
     conn.execute(
         "UPDATE session_question SET revealed_steps = ?1, step_notes_json = ?2
          WHERE id = ?3 AND session_id = ?4",
@@ -1793,10 +2339,14 @@ struct UpdateSessionTopicReq {
 
 async fn update_session_topic(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path((session_id, topic_slug)): Path<(String, String)>,
     Json(req): Json<UpdateSessionTopicReq>,
 ) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+    ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
     let topic_id: String = conn
         .query_row(
             "SELECT id FROM topic WHERE slug = ?1",
@@ -1830,9 +2380,12 @@ async fn update_session_topic(
 
 async fn get_business_assessment(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(session_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
     let res = conn.query_row(
         "SELECT domain_slug, project_name, main_entity, candidate_role, stage_scores_json,
                 payment_checks_json, overall_score, confidence, notes, updated_at
@@ -1864,10 +2417,14 @@ async fn get_business_assessment(
 
 async fn save_business_assessment(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(session_id): Path<String>,
     Json(req): Json<SaveBusinessAssessmentReq>,
 ) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+    ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
     let mut all_scores: Vec<i32> = req
         .stage_scores
         .values()
@@ -1947,9 +2504,12 @@ async fn save_business_assessment(
 
 async fn get_sysdesign_assessment(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(session_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
     let res = conn.query_row(
         "SELECT scenario_title, rubric_scores_json, leadership_scores_json, system_design_score, leadership_score, notes, updated_at
          FROM system_design_assessment WHERE session_id = ?1",
@@ -1977,10 +2537,14 @@ async fn get_sysdesign_assessment(
 
 async fn save_sysdesign_assessment(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(session_id): Path<String>,
     Json(req): Json<SaveSystemDesignReq>,
 ) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+    ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
     let calc_mean = |m: &BTreeMap<String, i32>| -> Option<f64> {
         let vals: Vec<i32> = m.values().copied().filter(|v| (1..=6).contains(v)).collect();
         if vals.is_empty() {
@@ -2028,6 +2592,7 @@ async fn save_sysdesign_assessment(
 
 async fn save_session_wrapup(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(session_id): Path<String>,
     Json(req): Json<SaveSessionWrapupReq>,
 ) -> AppResult<Json<Value>> {
@@ -2044,6 +2609,9 @@ async fn save_session_wrapup(
         }
     }
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+    ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
     let status = req.status.unwrap_or_else(|| {
         if req.final_recommendation.trim().is_empty() {
             "active".into()
@@ -2108,9 +2676,12 @@ async fn save_session_wrapup(
 
 async fn get_session_report(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(session_id): Path<String>,
 ) -> AppResult<Json<FullReportPayload>> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
     let payload = compute_full_report(&conn, &session_id)?;
     Ok(Json(payload))
 }
@@ -2121,6 +2692,7 @@ struct ReportExportQuery {
     format: String, // md | html | json | csv
     #[serde(default = "default_en")]
     lang: String, // en | ar
+    token: Option<String>,
 }
 fn default_md() -> String {
     "md".into()
@@ -2131,10 +2703,13 @@ fn default_en() -> String {
 
 async fn export_session_report(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Path(session_id): Path<String>,
     Query(q): Query<ReportExportQuery>,
 ) -> AppResult<impl IntoResponse> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, q.token.as_deref())?;
+    ensure_session_tenant(&conn, &session_id, &auth.company_id)?;
     let payload = compute_full_report(&conn, &session_id)?;
 
     let (mime, ext, content) = match q.format.to_lowercase().as_str() {
@@ -2394,8 +2969,9 @@ fn compute_full_report(conn: &Connection, session_id: &str) -> AppResult<FullRep
     })
 }
 
-async fn get_settings(State(pool): State<DbPool>) -> AppResult<Json<Value>> {
+async fn get_settings(State(pool): State<DbPool>, headers: HeaderMap) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let _auth = crate::iam::authenticate(&conn, &headers, None)?;
     let settings = load_settings_map(&conn)?;
     Ok(Json(json!({
         "settings": settings,
@@ -2411,9 +2987,12 @@ async fn get_settings(State(pool): State<DbPool>) -> AppResult<Json<Value>> {
 
 async fn update_settings(
     State(pool): State<DbPool>,
+    headers: HeaderMap,
     Json(map): Json<BTreeMap<String, String>>,
 ) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_SETTINGS_MANAGE)?;
     let now = now_iso();
     for (k, v) in &map {
         conn.execute(
@@ -2423,6 +3002,17 @@ async fn update_settings(
             params![k, v, now],
         )?;
     }
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "SETTINGS_UPDATED",
+        "settings",
+        None,
+        &format!("Updated {} threshold settings", map.len()),
+    );
     Ok(Json(json!({"updated": map.len()})))
 }
 

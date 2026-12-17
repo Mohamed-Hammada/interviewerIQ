@@ -408,3 +408,70 @@ pub struct SaveSystemDesignReq {
     #[serde(default)]
     pub notes: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginReq {
+    pub email: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterCompanyReq {
+    pub company_name: String,
+    #[serde(default = "default_plan_iam")]
+    pub plan: String,
+    pub admin_name: String,
+    pub email: String,
+    pub password: String,
+}
+
+fn default_plan_iam() -> String {
+    "pro".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IamUserDto {
+    pub id: String,
+    pub company_id: String,
+    pub name: String,
+    pub email: String,
+    pub role: String,
+    pub is_active: bool,
+    pub last_login_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateIamUserReq {
+    pub name: String,
+    pub email: String,
+    pub password: String,
+    #[serde(default = "default_interviewer_role_iam")]
+    pub role: String,
+}
+
+fn default_interviewer_role_iam() -> String {
+    "interviewer".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateIamUserReq {
+    pub name: Option<String>,
+    pub role: Option<String>,
+    pub is_active: Option<bool>,
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditLogDto {
+    pub id: String,
+    pub company_id: String,
+    pub actor_user_id: Option<String>,
+    pub actor_name: String,
+    pub actor_role: String,
+    pub action: String,
+    pub target_type: String,
+    pub target_id: Option<String>,
+    pub details: String,
+    pub created_at: String,
+}
