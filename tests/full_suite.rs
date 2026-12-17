@@ -2239,3 +2239,382 @@ async fn test_wp01_question_bank_tenant_isolation_and_global_immutability() {
     assert!(actions.contains(&"QUESTION_REVIEWED"));
     assert!(actions.contains(&"QUESTION_RETIRED"));
 }
+
+
+#[tokio::test]
+async fn test_wp02_ai_jd_blueprint_validation_dedup_provenance_and_edit() {
+    let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
+    bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
+    let app = build_app(pool, Path::new("static"));
+
+    let admin = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+
+    // 1. Invalid AI response (missing required_competencies) -> graceful deterministic fallback
+    let mock_invalid = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(|| async {
+            axum::Json(json!({
+                "choices": [{
+                    "message": {
+                        "content": json!({"unexpected_key": "not a blueprint"}).to_string()
+                    }
+                }]
+            }))
+        }),
+    );
+    let inv_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let inv_addr = inv_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(inv_listener, mock_invalid).await;
+    });
+
+    let cfg_inv = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/ai/config")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(
+                    json!({
+                        "provider": "openai",
+                        "base_url": format!("http://{inv_addr}"),
+                        "model": "bad-schema-model",
+                        "api_key": "sk-test-wp02",
+                        "timeout_sec": 5
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cfg_inv.status(), StatusCode::OK);
+
+    let bp_invalid_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/blueprints/analyze")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(
+                    json!({
+                        "title": "Invalid AI Schema Test",
+                        "target_role": "auto",
+                        "raw_jd_text": "Senior Java 21 Spring Boot PostgreSQL",
+                        "save": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bp_invalid_resp.status(), StatusCode::OK);
+    let bp_invalid: Value = serde_json::from_slice(&bp_invalid_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(bp_invalid["ai_powered"], false);
+    assert_eq!(bp_invalid["analysis_mode"], "deterministic_fallback");
+    assert!(bp_invalid["ai_notice"].as_str().unwrap_or("").contains("schema validation"));
+
+    // 2. Valid AI response with duplicate competencies, out-of-range level/weight, invented question IDs, and unsupported skill
+    let mock_valid = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(|| async {
+            let ai_payload = json!({
+                "estimated_seniority": "senior",
+                "summary": "Senior Java FinTech backend role",
+                "required_competencies": [
+                    {
+                        "name": "Java Concurrency",
+                        "topic_slug": "java-core",
+                        "depth_level_1_to_5": 99,
+                        "weight": 50.0,
+                        "why_included": "High-throughput payment worker threads",
+                        "question_ids": ["HALLUCINATED-Q-999"]
+                    },
+                    {
+                        "name": "java concurrency",
+                        "topic_slug": "java-core",
+                        "depth_level_1_to_5": 3,
+                        "weight": 1.0,
+                        "why_included": "Duplicate entry that must be removed"
+                    },
+                    {
+                        "name": "Spring Transactions",
+                        "topic_slug": "spring",
+                        "depth_level_1_to_5": 4,
+                        "weight": 2.0,
+                        "why_included": "ACID boundaries in ledger services"
+                    },
+                    {
+                        "name": "Rust eBPF Kernel Tracing",
+                        "topic_slug": "nonexistent-ebpf-topic",
+                        "depth_level_1_to_5": 4,
+                        "weight": 1.5,
+                        "why_included": "Low-level packet observability"
+                    }
+                ],
+                "preferred_competencies": ["Kafka"],
+                "practical_expectations": ["Own production incidents"],
+                "missing_bank_gaps": []
+            });
+            axum::Json(json!({
+                "choices": [{
+                    "message": {
+                        "content": ai_payload.to_string()
+                    }
+                }]
+            }))
+        }),
+    );
+    let val_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let val_addr = val_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(val_listener, mock_valid).await;
+    });
+
+    let cfg_val = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/ai/config")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(
+                    json!({
+                        "provider": "openai",
+                        "base_url": format!("http://{val_addr}"),
+                        "model": "gpt-4o-mini",
+                        "api_key": "sk-test-wp02",
+                        "timeout_sec": 5
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cfg_val.status(), StatusCode::OK);
+
+    let bp_ok_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/blueprints/analyze")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(
+                    json!({
+                        "title": "Senior Payments Backend",
+                        "target_role": "auto",
+                        "raw_jd_text": "Senior Java 21 Spring Boot PostgreSQL Payments Ledger + Rust eBPF",
+                        "save": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bp_ok_resp.status(), StatusCode::OK);
+    let bp_ok: Value = serde_json::from_slice(&bp_ok_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let bp_id = bp_ok["id"].as_str().unwrap().to_string();
+
+    assert_eq!(bp_ok["ai_powered"], true);
+    assert_eq!(bp_ok["analysis_mode"], "ai_plus_deterministic_validation");
+    assert_eq!(bp_ok["ai_provider"], "openai");
+    assert_eq!(bp_ok["ai_model"], "gpt-4o-mini");
+    assert_eq!(bp_ok["prompt_version"], "jd-blueprint-v2");
+
+    // Verify deduplication, clamping, no hallucinated IDs, and explicit gap preservation
+    let comps = bp_ok["competencies"].as_array().unwrap();
+    let conc_matches: Vec<&Value> = comps
+        .iter()
+        .filter(|c| c["requirement"].as_str().unwrap_or("").eq_ignore_ascii_case("Java Concurrency"))
+        .collect();
+    assert_eq!(conc_matches.len(), 1, "Duplicate competencies must be deduplicated");
+    assert_eq!(conc_matches[0]["required_level"], 5, "Level 99 must be clamped to 5");
+
+    let plan_topics = bp_ok["suggested_plan"]["topics"].as_array().unwrap();
+    let conc_topic = plan_topics.iter().find(|t| t["topic_slug"] == "java-core").unwrap();
+    assert_eq!(conc_topic["weight"], 5.0, "Weight 50.0 must be clamped to 5.0");
+
+    let bp_str = bp_ok.to_string();
+    assert!(!bp_str.contains("HALLUCINATED-Q-999"), "AI-invented question IDs must never be trusted");
+
+    let ebpf_comp = comps.iter().find(|c| c["requirement"] == "Rust eBPF Kernel Tracing").unwrap();
+    assert_eq!(ebpf_comp["coverage_status"], "gap", "Unsupported topic must be preserved as explicit gap");
+    assert!(
+        bp_ok["gaps"].as_array().unwrap().iter().any(|g| g.as_str().unwrap_or("").contains("Rust eBPF")),
+        "Unsupported requirement must appear in blueprint gaps"
+    );
+
+    // 3. Provenance persisted in SQLite and returned by GET /api/blueprints
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/blueprints")
+                .header("authorization", &admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_json: Value = serde_json::from_slice(&list_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let saved = list_json.as_array().unwrap().iter().find(|b| b["id"] == bp_id).unwrap();
+    assert_eq!(saved["analysis_mode"], "ai_plus_deterministic_validation");
+    assert_eq!(saved["ai_powered"], true);
+    assert_eq!(saved["ai_provider"], "openai");
+    assert_eq!(saved["ai_model"], "gpt-4o-mini");
+    assert_eq!(saved["prompt_version"], "jd-blueprint-v2");
+
+    // 4. PUT /api/blueprints/:id rejects hallucinated sample_question_id (400 Bad Request)
+    let bad_edit = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/blueprints/{bp_id}"))
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(
+                    json!({
+                        "title": "Edited Blueprint",
+                        "target_role": "lead",
+                        "suggested_plan": {
+                            "target_role": "lead",
+                            "time_budget_min": 75,
+                            "topics": [{
+                                "topic_slug": "java-core",
+                                "weight": 2.0,
+                                "start_level": 4,
+                                "sample_question_id": "DOES-NOT-EXIST-999"
+                            }],
+                            "sample_question_ids": ["DOES-NOT-EXIST-999"]
+                        },
+                        "gaps": ["Rust eBPF manual probe"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_edit.status(), StatusCode::BAD_REQUEST, "Hallucinated question ID must be rejected on blueprint edit");
+
+    // 5. PUT /api/blueprints/:id accepts valid interviewer edit and persists + audits
+    let valid_q = bp_ok["suggested_plan"]["sample_question_ids"][0].as_str().unwrap().to_string();
+    let ok_edit = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/blueprints/{bp_id}"))
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(
+                    json!({
+                        "title": "Reviewed Senior Payments Blueprint",
+                        "target_role": "lead",
+                        "suggested_plan": {
+                            "target_role": "lead",
+                            "time_budget_min": 75,
+                            "topics": [
+                                {"topic_slug": "java-core", "weight": 2.5, "start_level": 4, "sample_question_id": valid_q},
+                                {"topic_slug": "spring", "weight": 2.0, "start_level": 4, "sample_question_id": null}
+                            ],
+                            "sample_question_ids": [valid_q]
+                        },
+                        "gaps": ["Manual probe: Rust eBPF Kernel Tracing"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_edit.status(), StatusCode::OK);
+    let edited: Value = serde_json::from_slice(&ok_edit.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(edited["title"], "Reviewed Senior Payments Blueprint");
+    assert_eq!(edited["target_role"], "lead");
+
+    // 6. Start an actual interview session from the edited blueprint
+    let c_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(json!({"display_name": "Blueprint Candidate", "target_role": "lead"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand_id = cand["id"].as_str().unwrap();
+
+    let topic_slugs: Vec<String> = edited["suggested_plan"]["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["topic_slug"].as_str().map(|s| s.to_string()))
+        .collect();
+    let sample_ids: Vec<String> = edited["suggested_plan"]["sample_question_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+        .collect();
+
+    let sess_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sessions")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(
+                    json!({
+                        "candidate_id": cand_id,
+                        "target_role": edited["target_role"],
+                        "topic_slugs": topic_slugs,
+                        "sample_question_ids": sample_ids
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sess_resp.status(), StatusCode::OK);
+    let sess: Value = serde_json::from_slice(&sess_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(!sess["questions"].as_array().unwrap().is_empty(), "Edited blueprint must launch an actual interview with questions");
+
+    // Audit trail must include BLUEPRINT_UPDATED
+    let audit_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/iam/audit")
+                .header("authorization", &admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let audits: Value = serde_json::from_slice(&audit_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(
+        audits.as_array().unwrap().iter().any(|a| a["action"] == "BLUEPRINT_UPDATED"),
+        "Blueprint edit must be audited"
+    );
+}

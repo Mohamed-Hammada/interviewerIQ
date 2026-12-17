@@ -56,7 +56,10 @@ pub fn api_router(pool: DbPool) -> Router {
         .route("/api/analytics/calibration", get(get_calibration_analytics))
         .route("/api/blueprints", get(list_blueprints))
         .route("/api/blueprints/analyze", post(analyze_jd_blueprint))
-        .route("/api/blueprints/:id", axum::routing::delete(delete_blueprint))
+        .route(
+            "/api/blueprints/:id",
+            put(update_blueprint).delete(delete_blueprint),
+        )
         .route("/api/panels", get(list_panels).post(create_panel))
         .route("/api/panels/:id", get(get_panel_detail))
         .route("/api/panels/:id/submit", post(submit_panel_evaluation))
@@ -3711,7 +3714,9 @@ async fn list_blueprints(
     let conn = pool.conn.lock().unwrap();
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
     let mut stmt = conn.prepare(
-        "SELECT id, title, target_role, raw_jd_text, competencies_json, suggested_plan_json, gaps_json, created_at
+        "SELECT id, title, target_role, raw_jd_text, competencies_json, suggested_plan_json, gaps_json,
+                analysis_mode, ai_powered, ai_provider, ai_model, prompt_version, ai_insights_json,
+                created_at, updated_at
          FROM jd_blueprint
          WHERE company_id = ?1
          ORDER BY created_at DESC LIMIT 30",
@@ -3721,6 +3726,7 @@ async fn list_blueprints(
             let comps: Value = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or(json!([]));
             let plan: Value = serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or(json!({}));
             let gaps: Value = serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or(json!([]));
+            let insights: Value = serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or(json!({}));
             Ok(json!({
                 "id": r.get::<_, String>(0)?,
                 "title": r.get::<_, String>(1)?,
@@ -3729,7 +3735,14 @@ async fn list_blueprints(
                 "competencies": comps,
                 "suggested_plan": plan,
                 "gaps": gaps,
-                "created_at": r.get::<_, String>(7)?,
+                "analysis_mode": r.get::<_, String>(7)?,
+                "ai_powered": r.get::<_, i64>(8)? != 0,
+                "ai_provider": r.get::<_, String>(9)?,
+                "ai_model": r.get::<_, String>(10)?,
+                "prompt_version": r.get::<_, String>(11)?,
+                "ai_insights": insights,
+                "created_at": r.get::<_, String>(13)?,
+                "updated_at": r.get::<_, Option<String>>(14)?,
             }))
         })?
         .flatten()
@@ -3754,14 +3767,15 @@ async fn analyze_jd_blueprint(
         (auth, bank, ai_cfg)
     };
 
-    // Always run deterministic Question Bank coverage validation as ground truth
-    let analysis = crate::blueprint::analyze_job_description(
+    // Always run deterministic Question Bank coverage validation as fallback ground truth
+    let det_analysis = crate::blueprint::analyze_job_description(
         &req.raw_jd_text,
         Some(&req.target_role),
         &bank,
     );
 
-    // Real configurable AI interpretation when provider is enabled (never silently fabricated)
+    let prompt_version = crate::blueprint::JD_BLUEPRINT_PROMPT_VERSION;
+    let mut final_analysis = det_analysis;
     let mut ai_powered = false;
     let mut analysis_mode = "deterministic_fallback".to_string();
     let mut ai_notice = String::new();
@@ -3769,7 +3783,7 @@ async fn analyze_jd_blueprint(
 
     if ai_cfg.is_enabled() {
         let sys = "You are a Principal Engineering Hiring Architect. Analyze the Job Description to produce a structured technical interview blueprint. \
-                   Return ONLY strict JSON with keys: \
+                   NEVER invent question IDs. Return ONLY strict JSON with keys: \
                    {\"estimated_seniority\": \"junior\"|\"backend\"|\"senior\"|\"lead\"|\"architect\", \
                     \"technologies\": [string], \"domain_requirements\": [string], \
                     \"key_responsibilities\": [string], \"preferred_competencies\": [string], \
@@ -3780,10 +3794,39 @@ async fn analyze_jd_blueprint(
             req.raw_jd_text.trim()
         );
         match crate::ai::invoke_json_completion(&ai_cfg, sys, &usr).await {
-            Ok(parsed) => {
-                ai_powered = true;
-                analysis_mode = "ai_plus_deterministic_validation".to_string();
-                ai_insights = Some(parsed);
+            Ok(mut parsed) => {
+                // Strip any AI-invented question ID fields so hallucinated IDs are never echoed or persisted
+                if let Some(obj) = parsed.as_object_mut() {
+                    obj.remove("question_ids");
+                    obj.remove("sample_question_ids");
+                    obj.remove("sample_question_id");
+                    if let Some(arr) = obj.get_mut("required_competencies").and_then(|v| v.as_array_mut()) {
+                        for item in arr {
+                            if let Some(iobj) = item.as_object_mut() {
+                                iobj.remove("question_ids");
+                                iobj.remove("sample_question_ids");
+                                iobj.remove("sample_question_id");
+                            }
+                        }
+                    }
+                }
+                match crate::blueprint::normalize_and_merge_ai_blueprint(
+                    &parsed,
+                    Some(&req.target_role),
+                    &bank,
+                ) {
+                    Ok(validated_ai_bp) => {
+                        final_analysis = validated_ai_bp;
+                        ai_powered = true;
+                        analysis_mode = "ai_plus_deterministic_validation".to_string();
+                        ai_insights = Some(parsed);
+                    }
+                    Err(schema_err) => {
+                        ai_notice = format!(
+                            "AI response failed schema validation ({schema_err}). Showing deterministic Question Bank coverage validation."
+                        );
+                    }
+                }
             }
             Err(e) => {
                 ai_notice = format!(
@@ -3797,7 +3840,7 @@ async fn analyze_jd_blueprint(
     }
 
     let title = if req.title.trim().is_empty() {
-        format!("{} Blueprint", analysis.detected_role.to_uppercase())
+        format!("{} Blueprint", final_analysis.detected_role.to_uppercase())
     } else {
         req.title.trim().to_string()
     };
@@ -3807,20 +3850,28 @@ async fn analyze_jd_blueprint(
     if req.save {
         let id = new_id();
         let conn = pool.conn.lock().unwrap();
+        let insights_str = serde_json::to_string(&ai_insights.clone().unwrap_or(json!({})))?;
         conn.execute(
             "INSERT INTO jd_blueprint
-             (id, company_id, created_by, title, target_role, raw_jd_text, competencies_json, suggested_plan_json, gaps_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             (id, company_id, created_by, title, target_role, raw_jd_text, competencies_json, suggested_plan_json, gaps_json,
+              analysis_mode, ai_powered, ai_provider, ai_model, prompt_version, ai_insights_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
             params![
                 id,
                 auth.company_id,
                 auth.user_id,
                 title,
-                analysis.detected_role,
+                final_analysis.detected_role,
                 req.raw_jd_text.trim(),
-                serde_json::to_string(&analysis.competencies)?,
-                serde_json::to_string(&analysis.suggested_plan)?,
-                serde_json::to_string(&analysis.gaps)?,
+                serde_json::to_string(&final_analysis.competencies)?,
+                serde_json::to_string(&final_analysis.suggested_plan)?,
+                serde_json::to_string(&final_analysis.gaps)?,
+                analysis_mode,
+                if ai_powered { 1 } else { 0 },
+                if ai_powered { ai_cfg.provider.as_str() } else { "" },
+                if ai_powered { ai_cfg.model.as_str() } else { "" },
+                prompt_version,
+                insights_str,
                 now
             ],
         )?;
@@ -3834,11 +3885,12 @@ async fn analyze_jd_blueprint(
             "jd_blueprint",
             Some(&id),
             &format!(
-                "Generated JD blueprint '{}' (mode={}, {}% bank coverage, {} gap(s))",
+                "Generated JD blueprint '{}' (mode={}, prompt={}, {}% bank coverage, {} gap(s))",
                 title,
                 analysis_mode,
-                analysis.coverage_score_pct,
-                analysis.gaps.len()
+                prompt_version,
+                final_analysis.coverage_score_pct,
+                final_analysis.gaps.len()
             ),
         );
         saved_id = Some(id);
@@ -3847,18 +3899,117 @@ async fn analyze_jd_blueprint(
     Ok(Json(json!({
         "id": saved_id,
         "title": title,
-        "detected_role": analysis.detected_role,
-        "coverage_score_pct": analysis.coverage_score_pct,
+        "detected_role": final_analysis.detected_role,
+        "coverage_score_pct": final_analysis.coverage_score_pct,
         "ai_powered": ai_powered,
         "analysis_mode": analysis_mode,
-        "ai_provider": ai_cfg.provider,
-        "ai_model": ai_cfg.model,
+        "ai_provider": if ai_powered { ai_cfg.provider } else { String::new() },
+        "ai_model": if ai_powered { ai_cfg.model } else { String::new() },
+        "prompt_version": prompt_version,
         "ai_notice": ai_notice,
         "ai_insights": ai_insights,
-        "competencies": analysis.competencies,
-        "gaps": analysis.gaps,
-        "suggested_plan": analysis.suggested_plan,
+        "competencies": final_analysis.competencies,
+        "gaps": final_analysis.gaps,
+        "suggested_plan": final_analysis.suggested_plan,
         "created_at": now
+    })))
+}
+
+async fn update_blueprint(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(mut req): Json<UpdateBlueprintReq>,
+) -> AppResult<Json<Value>> {
+    if req.title.trim().is_empty() {
+        return Err(AppError::Validation("Blueprint title is required".into()));
+    }
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM jd_blueprint WHERE id = ?1 AND company_id = ?2",
+        params![id, auth.company_id],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        return Err(AppError::NotFound(format!("Blueprint '{id}' not found")));
+    }
+
+    // Validate all referenced sample question IDs against active questions visible to this company
+    let active_bank = load_questions_for_company(&conn, &auth.company_id, false)?;
+    let valid_qids: std::collections::HashSet<&str> =
+        active_bank.iter().map(|q| q.id.as_str()).collect();
+
+    for t in &mut req.suggested_plan.topics {
+        t.start_level = t.start_level.clamp(1, 5);
+        t.weight = t.weight.clamp(0.2, 5.0);
+        if let Some(ref qid) = t.sample_question_id {
+            if !qid.trim().is_empty() && !valid_qids.contains(qid.as_str()) {
+                return Err(AppError::Validation(format!(
+                    "Invalid or unavailable sample question ID '{qid}'"
+                )));
+            }
+        }
+    }
+    for qid in &req.suggested_plan.sample_question_ids {
+        if !valid_qids.contains(qid.as_str()) {
+            return Err(AppError::Validation(format!(
+                "Invalid or unavailable sample question ID '{qid}'"
+            )));
+        }
+    }
+
+    let now = now_iso();
+    let plan_json = serde_json::to_string(&req.suggested_plan)?;
+    if let Some(ref gaps) = req.gaps {
+        conn.execute(
+            "UPDATE jd_blueprint
+             SET title = ?1, target_role = ?2, suggested_plan_json = ?3, gaps_json = ?4, updated_at = ?5
+             WHERE id = ?6 AND company_id = ?7",
+            params![
+                req.title.trim(),
+                req.target_role.trim().to_lowercase(),
+                plan_json,
+                serde_json::to_string(gaps)?,
+                now,
+                id,
+                auth.company_id
+            ],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE jd_blueprint
+             SET title = ?1, target_role = ?2, suggested_plan_json = ?3, updated_at = ?4
+             WHERE id = ?5 AND company_id = ?6",
+            params![
+                req.title.trim(),
+                req.target_role.trim().to_lowercase(),
+                plan_json,
+                now,
+                id,
+                auth.company_id
+            ],
+        )?;
+    }
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "BLUEPRINT_UPDATED",
+        "jd_blueprint",
+        Some(&id),
+        &format!("Interviewer reviewed and updated blueprint '{}'", req.title.trim()),
+    );
+    Ok(Json(json!({
+        "id": id,
+        "title": req.title.trim(),
+        "target_role": req.target_role.trim().to_lowercase(),
+        "suggested_plan": req.suggested_plan,
+        "updated_at": now
     })))
 }
 

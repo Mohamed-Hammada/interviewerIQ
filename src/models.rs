@@ -527,6 +527,15 @@ pub struct AnalyzeJdReq {
     pub save: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateBlueprintReq {
+    pub title: String,
+    pub target_role: String,
+    pub suggested_plan: crate::blueprint::SuggestedInterviewPlan,
+    #[serde(default)]
+    pub gaps: Option<Vec<String>>,
+}
+
 fn default_auto_role() -> String {
     "auto".to_string()
 }

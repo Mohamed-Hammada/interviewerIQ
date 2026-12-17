@@ -3904,13 +3904,27 @@ window.renderBlueprintResult = function (bp) {
 
   const aiModeBanner = bp.ai_powered
     ? `<div class="alert-banner" style="margin-bottom:10px;border-color:var(--accent);">
-        🤖 <strong>AI-Powered Interpretation + Deterministic Bank Validation</strong> (${esc(bp.ai_provider || "")} · ${esc(bp.ai_model || "")})
+        🤖 <strong>AI-Powered Interpretation + Deterministic Bank Validation</strong> (${esc(bp.ai_provider || "")} · ${esc(bp.ai_model || "")} · <code>${esc(bp.prompt_version || "jd-blueprint-v2")}</code>)
         ${bp.ai_insights?.key_responsibilities?.length ? `<div style="font-size:12px;margin-top:4px;"><strong>Key Responsibilities:</strong> ${bp.ai_insights.key_responsibilities.map(esc).join(" · ")}</div>` : ""}
         ${bp.ai_insights?.required_competencies?.length ? `<div style="font-size:12px;margin-top:4px;"><strong>Why Included:</strong> ${bp.ai_insights.required_competencies.slice(0, 4).map((x) => `${esc(x.name)} (${esc(x.why_included || "")})`).join(" | ")}</div>` : ""}
       </div>`
     : bp.ai_notice
       ? `<div class="alert-banner" style="margin-bottom:10px;">⚙ ${esc(bp.ai_notice)}</div>`
       : "";
+
+  const planTopicsHtml = (bp.suggested_plan?.topics || [])
+    .map(
+      (t, i) => `
+      <div style="display:flex;align-items:center;gap:8px;padding:4px 0;border-bottom:1px dashed var(--border-subtle);font-size:12.5px;">
+        <strong style="min-width:130px;">${esc(t.topic_slug)}</strong>
+        <label style="font-size:11px;color:var(--text-muted);">Lvl</label>
+        <input type="number" min="1" max="5" class="input bp-ed-lvl" data-idx="${i}" value="${t.start_level || 3}" style="width:58px;padding:3px 6px;font-size:12px;" />
+        <label style="font-size:11px;color:var(--text-muted);">Weight</label>
+        <input type="number" step="0.2" min="0.2" max="5" class="input bp-ed-wt" data-idx="${i}" value="${t.weight || 1.5}" style="width:68px;padding:3px 6px;font-size:12px;" />
+        <span style="font-size:11px;color:var(--text-muted);">Sample: <code>${esc(t.sample_question_id || "Auto")}</code></span>
+      </div>`
+    )
+    .join("");
 
   wrap.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
@@ -3919,9 +3933,29 @@ window.renderBlueprintResult = function (bp) {
         <span class="badge badge-accent" style="margin-inline-start:6px;">Role: ${esc((bp.detected_role || "senior").toUpperCase())}</span>
         <span class="badge ${bp.coverage_score_pct >= 75 ? "badge-emerald" : "badge-amber"}" style="margin-inline-start:6px;">Bank Coverage: ${bp.coverage_score_pct}%</span>
       </div>
-      <button class="btn btn-primary btn-sm" onclick="applyLastBlueprintToInterview()">▶ Apply Blueprint to Interview Plan</button>
+      <div style="display:flex;gap:6px;">
+        ${bp.id ? `<button class="btn btn-secondary btn-sm" onclick="toggleBlueprintEditPanel()">✎ Review & Edit</button>` : ""}
+        <button class="btn btn-primary btn-sm" onclick="applyLastBlueprintToInterview()">▶ Apply Blueprint to Interview Plan</button>
+      </div>
     </div>
     ${aiModeBanner}
+    ${bp.id ? `
+    <div id="bpEditPanel" class="hidden" style="margin-bottom:12px;padding:10px 12px;background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:10px;">
+      <div class="grid-2" style="margin-bottom:8px;">
+        <div class="form-group" style="margin:0;">
+          <label class="form-label">Blueprint Title</label>
+          <input class="input" id="bpEditTitle" value="${esc(bp.title)}" style="padding:5px 8px;font-size:12.5px;" />
+        </div>
+        <div class="form-group" style="margin:0;">
+          <label class="form-label">Target Role</label>
+          <select class="select" id="bpEditRole" style="padding:5px 8px;font-size:12.5px;">
+            ${["junior", "backend", "senior", "lead", "architect"].map((r) => `<option value="${r}" ${(bp.detected_role || "senior") === r ? "selected" : ""}>${r.toUpperCase()}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      <div style="margin-bottom:8px;">${planTopicsHtml}</div>
+      <button class="btn btn-primary btn-sm" onclick="saveEditedBlueprint()">✓ Save Reviewed Blueprint</button>
+    </div>` : ""}
     ${gapsHtml}
     <div style="overflow-x:auto;max-height:36vh;">
       <table class="data-table">
@@ -5009,6 +5043,48 @@ window.customizeQuestionCopy = async function (sourceId) {
     toast(`Created company copy ${copy.id} ✓`);
     if (window.reloadQuestionBankTable) await window.reloadQuestionBankTable();
     openQuestionEditorModal(copy.id);
+  } catch (err) {
+    toast(err.message);
+  }
+};
+
+
+window.toggleBlueprintEditPanel = function () {
+  const el = document.getElementById("bpEditPanel");
+  if (el) el.classList.toggle("hidden");
+};
+
+window.saveEditedBlueprint = async function () {
+  const bp = window._lastBlueprint;
+  if (!bp || !bp.id) return;
+  const newTitle = document.getElementById("bpEditTitle")?.value?.trim() || bp.title;
+  const newRole = document.getElementById("bpEditRole")?.value || bp.detected_role || "senior";
+  const updatedTopics = (bp.suggested_plan?.topics || []).map((t, i) => ({
+    topic_slug: t.topic_slug,
+    start_level: Number(document.querySelector(`.bp-ed-lvl[data-idx="${i}"]`)?.value || t.start_level || 3),
+    weight: Number(document.querySelector(`.bp-ed-wt[data-idx="${i}"]`)?.value || t.weight || 1.5),
+    sample_question_id: t.sample_question_id || null,
+  }));
+  const updatedPlan = {
+    target_role: newRole,
+    time_budget_min: bp.suggested_plan?.time_budget_min || 75,
+    topics: updatedTopics,
+    sample_question_ids: updatedTopics.map((t) => t.sample_question_id).filter(Boolean),
+  };
+  try {
+    await api(`/api/blueprints/${encodeURIComponent(bp.id)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        title: newTitle,
+        target_role: newRole,
+        suggested_plan: updatedPlan,
+      }),
+    });
+    bp.title = newTitle;
+    bp.detected_role = newRole;
+    bp.suggested_plan = updatedPlan;
+    renderBlueprintResult(bp);
+    toast("Blueprint updated ✓");
   } catch (err) {
     toast(err.message);
   }

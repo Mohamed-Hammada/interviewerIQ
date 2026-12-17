@@ -32,9 +32,15 @@ pub struct SuggestedTopicPlan {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SuggestedInterviewPlan {
     pub target_role: String,
+    #[serde(default = "default_time_budget_min")]
     pub time_budget_min: i32,
     pub topics: Vec<SuggestedTopicPlan>,
+    #[serde(default)]
     pub sample_question_ids: Vec<String>,
+}
+
+fn default_time_budget_min() -> i32 {
+    60
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -342,4 +348,210 @@ pub fn analyze_job_description(
             sample_question_ids,
         },
     }
+}
+
+
+pub const JD_BLUEPRINT_PROMPT_VERSION: &str = "jd-blueprint-v2";
+
+/// Strictly normalizes & validates AI-extracted JD competencies against the active Question Bank.
+/// - Deduplicates competencies by normalized name
+/// - Clamps proficiency levels (1..=5) and weights (0.2..=5.0)
+/// - Never trusts or uses AI-invented question IDs; matches ONLY active bank questions
+/// - Preserves unsupported requirements as explicit coverage gaps
+pub fn normalize_and_merge_ai_blueprint(
+    ai_json: &serde_json::Value,
+    requested_role: Option<&str>,
+    bank: &[QuestionSpec],
+) -> Result<BlueprintAnalysis, String> {
+    let req_arr = ai_json
+        .get("required_competencies")
+        .and_then(|v| v.as_array())
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| "AI response missing non-empty 'required_competencies' array".to_string())?;
+
+    let valid_topics: BTreeSet<String> = bank
+        .iter()
+        .filter(|q| q.status != "retired")
+        .map(|q| q.topic.clone())
+        .collect();
+
+    let ai_role = ai_json
+        .get("estimated_seniority")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| matches!(s.as_str(), "junior" | "backend" | "senior" | "lead" | "architect"));
+
+    let detected_role = match requested_role.map(|s| s.trim().to_lowercase()) {
+        Some(r) if !r.is_empty() && r != "auto" => r,
+        _ => ai_role.unwrap_or_else(|| "senior".to_string()),
+    };
+
+    let mut seen_names: BTreeSet<String> = BTreeSet::new();
+    let mut seen_plan_topics: BTreeSet<String> = BTreeSet::new();
+    let mut competencies = Vec::new();
+    let mut gaps = Vec::new();
+    let mut plan_topics = Vec::new();
+    let mut sample_question_ids = Vec::new();
+
+    for item in req_arr {
+        let name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .unwrap_or("");
+        if name.is_empty() {
+            continue;
+        }
+        let norm_name = name.to_lowercase();
+        if !seen_names.insert(norm_name) {
+            // Deduplicate repeated competencies returned by LLM
+            continue;
+        }
+
+        let req_level = item
+            .get("depth_level_1_to_5")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(3)
+            .clamp(1, 5) as i32;
+        let weight = item
+            .get("weight")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.5)
+            .clamp(0.2, 5.0);
+
+        let raw_slug = item
+            .get("topic_slug")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_default();
+        let mapped_slug = if valid_topics.contains(&raw_slug) {
+            Some(raw_slug)
+        } else {
+            // Fallback: try matching against known rule keywords for this competency name
+            let low = name.to_lowercase();
+            RULES
+                .iter()
+                .find(|r| r.keywords.iter().any(|kw| low.contains(kw)))
+                .and_then(|r| r.topic_slug)
+                .filter(|s| valid_topics.contains(*s))
+                .map(|s| s.to_string())
+        };
+
+        let why = item
+            .get("why_included")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let practical = item
+            .get("practical_expectation")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let assessment_focus = match (why.is_empty(), practical.is_empty()) {
+            (false, false) => format!("{practical} — Why: {why}"),
+            (false, true) => why.to_string(),
+            (true, false) => practical.to_string(),
+            (true, true) => "AI-identified competency".to_string(),
+        };
+
+        // Match ONLY real, active questions in the bank (AI can NEVER invent question IDs)
+        let mut qs: Vec<&QuestionSpec> = if let Some(ref slug) = mapped_slug {
+            bank.iter()
+                .filter(|q| q.status != "retired" && &q.topic == slug)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        qs.sort_by_key(|q| {
+            let dist = (q.level - req_level).abs();
+            let rev_penalty = if q.status == "reviewed" { 0 } else { 1 };
+            (dist, rev_penalty, q.id.clone())
+        });
+
+        let matched_refs: Vec<MatchedQuestionRef> = qs
+            .iter()
+            .take(3)
+            .map(|q| MatchedQuestionRef {
+                id: q.id.clone(),
+                level: q.level,
+                topic: q.topic.clone(),
+                question_en: q.en.question.clone(),
+            })
+            .collect();
+
+        let (coverage_status, gap_note) = if matched_refs.len() >= 2 {
+            ("covered".to_string(), String::new())
+        } else if matched_refs.len() == 1 {
+            let note = format!(
+                "Only 1 active question available for '{}' at/near L{} — add backup questions for adaptive branching.",
+                name, req_level
+            );
+            gaps.push(note.clone());
+            ("partial".to_string(), note)
+        } else {
+            let note = format!(
+                "No active Question Bank coverage for '{}' — conduct manual probe or author company questions.",
+                name
+            );
+            gaps.push(note.clone());
+            ("gap".to_string(), note)
+        };
+
+        if let Some(ref slug) = mapped_slug {
+            if !matched_refs.is_empty() && seen_plan_topics.insert(slug.clone()) {
+                let top_q = matched_refs.first().map(|m| m.id.clone());
+                if let Some(ref qid) = top_q {
+                    sample_question_ids.push(qid.clone());
+                }
+                plan_topics.push(SuggestedTopicPlan {
+                    topic_slug: slug.clone(),
+                    weight,
+                    start_level: req_level,
+                    sample_question_id: top_q,
+                });
+            }
+        }
+
+        competencies.push(CompetencyMatch {
+            requirement: name.to_string(),
+            assessment_focus,
+            topic_slug: mapped_slug,
+            required_level: req_level,
+            coverage_status,
+            matched_questions: matched_refs,
+            gap_note,
+        });
+    }
+
+    if competencies.is_empty() {
+        return Err("AI response contained no valid competencies after normalization".into());
+    }
+
+    let covered_points: f64 = competencies
+        .iter()
+        .map(|c| match c.coverage_status.as_str() {
+            "covered" => 1.0,
+            "partial" => 0.5,
+            _ => 0.0,
+        })
+        .sum();
+    let coverage_score_pct = ((covered_points / competencies.len() as f64) * 100.0).round() as i32;
+    let time_budget_min = match detected_role.as_str() {
+        "lead" | "architect" => 90,
+        "senior" => 75,
+        _ => 60,
+    };
+
+    Ok(BlueprintAnalysis {
+        detected_role: detected_role.clone(),
+        coverage_score_pct,
+        competencies,
+        gaps,
+        suggested_plan: SuggestedInterviewPlan {
+            target_role: detected_role,
+            time_budget_min,
+            topics: plan_topics,
+            sample_question_ids,
+        },
+    })
 }
