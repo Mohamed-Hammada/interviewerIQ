@@ -3012,3 +3012,262 @@ async fn test_wp04_interview_time_management_persistence_overrun_and_per_questio
         .unwrap();
     assert_eq!(cross_t.status(), StatusCode::NOT_FOUND);
 }
+
+
+#[tokio::test]
+async fn test_wp05_evidence_based_candidate_comparison_and_rubric_warnings() {
+    let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
+    bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
+    let app = build_app(pool, Path::new("static"));
+
+    let admin = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+
+    // 1. Create two distinct positions (Senior Backend vs Junior Backend)
+    let p1_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/positions")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(
+                    json!({
+                        "title": "Senior Java Payments Engineer",
+                        "department": "FinTech",
+                        "target_role": "senior",
+                        "jd_text": "Java 21 Spring Boot PostgreSQL"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let p1: Value = serde_json::from_slice(&p1_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let p1_id = p1["id"].as_str().unwrap().to_string();
+
+    let p2_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/positions")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(
+                    json!({
+                        "title": "Junior Java Developer",
+                        "department": "Core",
+                        "target_role": "junior",
+                        "jd_text": "Java OOP"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let p2: Value = serde_json::from_slice(&p2_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let p2_id = p2["id"].as_str().unwrap().to_string();
+
+    // 2. Create 2 candidates on Position 1 (Senior) and 1 candidate on Position 2 (Junior)
+    let mk_cand = |name: &str, role: &str, pid: &str, skills: Vec<&str>| {
+        json!({
+            "display_name": name,
+            "target_role": role,
+            "position_id": pid,
+            "years_experience": 6,
+            "skills": skills,
+            "resume_text": format!("{name} resume claims expertise in Java and Distributed Systems")
+        })
+    };
+
+    let c1_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(mk_cand("Nadia S.", "senior", &p1_id, vec!["Java 21", "Kafka"]).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let c1_id = serde_json::from_slice::<Value>(&c1_resp.into_body().collect().await.unwrap().to_bytes()).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let c2_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(mk_cand("Omar K.", "senior", &p1_id, vec!["Java 17", "Spring"]).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let _c2_id = serde_json::from_slice::<Value>(&c2_resp.into_body().collect().await.unwrap().to_bytes()).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let c3_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("authorization", &admin)
+                .body(Body::from(mk_cand("Youssef J.", "junior", &p2_id, vec!["Java"]).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let c3_id = serde_json::from_slice::<Value>(&c3_resp.into_body().collect().await.unwrap().to_bytes()).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 3. Conduct an interview for Nadia (senior, combined) with a recorded human note & decision,
+    //    and for Youssef (junior, theory)
+    for (cid, role, mode, note, rec) in [
+        (&c1_id, "senior", "combined", "Explained outbox & idempotency clearly", "HIRE"),
+        (&c3_id, "junior", "theory", "Understood basics of JVM heap", "LEAN_HIRE"),
+    ] {
+        let s_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/sessions")
+                    .header("content-type", "application/json")
+                    .header("authorization", &admin)
+                    .body(Body::from(
+                        json!({
+                            "candidate_id": cid,
+                            "target_role": role,
+                            "interview_mode": mode,
+                            "topic_slugs": ["java-core", "spring"],
+                            "sample_question_ids": ["JAVA-CONC-L3-04"]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let sess: Value = serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let sid = sess["session"]["id"].as_str().unwrap();
+        let sq_id = sess["questions"][0]["session_question_id"].as_str().unwrap();
+
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/sessions/{sid}/questions/{sq_id}/evaluate"))
+                    .header("content-type", "application/json")
+                    .header("authorization", &admin)
+                    .body(Body::from(
+                        json!({
+                            "outcome": "STRONG",
+                            "score": 5,
+                            "notes": note
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/sessions/{sid}/wrapup"))
+                    .header("content-type", "application/json")
+                    .header("authorization", &admin)
+                    .body(Body::from(
+                        json!({
+                            "final_recommendation": rec,
+                            "final_rationale": format!("Human decision rationale for {role}")
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
+    // 4. Same-position filter (?position_id=p1_id) -> returns ONLY Nadia & Omar (NOT Junior Youssef)
+    let same_pos_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/candidates/compare?position_id={p1_id}"))
+                .header("authorization", &admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(same_pos_resp.status(), StatusCode::OK);
+    let sp: Value = serde_json::from_slice(&same_pos_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(sp["ranking_policy"], "evidence_based_no_single_score_rank");
+    let sp_cands = sp["candidates"].as_array().unwrap();
+    assert_eq!(sp_cands.len(), 2, "Same-position filter must only include candidates for that position");
+    assert!(sp_cands.iter().all(|c| c["position_id"] == p1_id));
+
+    let nadia = sp_cands.iter().find(|c| c["candidate_id"] == c1_id).unwrap();
+    // Verify 4-way separation: resume_claims, ai_and_system_guidance, demonstrated_evidence, human_decisions
+    assert_eq!(nadia["resume_claims"]["skills"][0], "Java 21");
+    assert!(nadia["ai_and_system_guidance"]["assessment_readiness"]["status"].is_string());
+    assert!(nadia["demonstrated_evidence"]["missing_competencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m.as_str().unwrap_or("").contains("Spring")));
+    assert_eq!(nadia["human_decisions"]["latest_recommendation"], "HIRE");
+    assert!(nadia["human_decisions"]["interviewer_notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n.as_str().unwrap_or("").contains("outbox")));
+
+    // 5. Cross-rubric comparison (Nadia senior/combined vs Youssef junior/theory) -> incompatible warnings triggered!
+    let cross_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/candidates/compare?ids={c1_id},{c3_id}"))
+                .header("authorization", &admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_resp.status(), StatusCode::OK);
+    let cross: Value = serde_json::from_slice(&cross_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(cross["compatibility"]["compatible"], false);
+    let warns: Vec<&str> = cross["compatibility"]["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .collect();
+    assert!(warns.iter().any(|w| w.contains("different job positions")));
+    assert!(warns.iter().any(|w| w.contains("Incompatible target role rubrics")));
+    assert!(warns.iter().any(|w| w.contains("different interview modes")));
+}

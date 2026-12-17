@@ -4757,34 +4757,129 @@ window.deletePositionById = async function (id) {
   }
 };
 
-/* ---------- SIDE-BY-SIDE CANDIDATE COMPARISON ---------- */
-async function renderCandidateComparisonWorkspace() {
+/* ---------- SIDE-BY-SIDE CANDIDATE COMPARISON (WP-05 Evidence-Based) ---------- */
+window.comparePositionFilter = "all";
+
+async function renderCandidateComparisonWorkspace(positionIdOverride) {
   const wrap = document.getElementById("interviewsBody");
-  const data = await api("/api/candidates/compare");
+  const ar = isArUi();
+  if (positionIdOverride !== undefined) {
+    window.comparePositionFilter = positionIdOverride;
+  }
+  const qParam =
+    window.comparePositionFilter && window.comparePositionFilter !== "all"
+      ? `?position_id=${encodeURIComponent(window.comparePositionFilter)}`
+      : "";
+  const data = await api(`/api/candidates/compare${qParam}`);
   const cands = data.candidates || [];
   const topics = data.topics || [];
+  const positions = data.positions || [];
+  const compat = data.compatibility || { compatible: true, warnings: [] };
+
+  const posOptions = [
+    `<option value="all" ${window.comparePositionFilter === "all" ? "selected" : ""}>${ar ? "كل الوظائف (قد تتباين المعايير)" : "All Positions (may span rubrics)"}</option>`,
+    ...positions.map(
+      (p) =>
+        `<option value="${esc(p.id)}" ${window.comparePositionFilter === p.id ? "selected" : ""}>${esc(p.title)} (${esc(p.target_role.toUpperCase())})</option>`
+    ),
+  ].join("");
+
+  const filterHeader = `
+    <div class="panel-header" style="flex-wrap:wrap;gap:10px;">
+      <div>
+        <h3 class="panel-title">📊 ${ar ? "مقارنة المرشحين بالأدلة" : "Evidence-Based Candidate Comparison"} (${cands.length})</h3>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
+          ${ar ? "مقارنة قائمة على الأدلة والكفاءات — بدون ترتيب برقم واحد مبهم." : "Structured evidence comparison across competencies — no opaque single-score ranking."}
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <label style="font-size:12px;color:var(--text-secondary);">${ar ? "الوظيفة:" : "Position:"}</label>
+        <select class="select" style="min-width:220px;" onchange="renderCandidateComparisonWorkspace(this.value)">
+          ${posOptions}
+        </select>
+      </div>
+    </div>
+  `;
 
   if (cands.length === 0) {
-    wrap.innerHTML = `<div class="panel"><p style="color:var(--text-secondary);">No candidates to compare yet.</p></div>`;
+    wrap.innerHTML = `<div class="panel">${filterHeader}<p style="color:var(--text-secondary);margin-top:12px;">${ar ? "لا يوجد مرشحون مطابقون للمقارنة." : "No candidates found for this filter."}</p></div>`;
     return;
   }
+
+  const warningBanner =
+    !compat.compatible && (compat.warnings || []).length > 0
+      ? `<div class="alert-banner" style="margin-bottom:14px;border-inline-start:4px solid var(--amber);">
+          <strong>⚠ ${ar ? "تنبيه توافق معايير التقييم (Rubric / Blueprint Compatibility):" : "Rubric & Blueprint Compatibility Warning:"}</strong>
+          <ul style="margin:6px 0 0 18px;font-size:12.5px;">
+            ${compat.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}
+          </ul>
+        </div>`
+      : `<div style="margin-bottom:12px;font-size:12px;color:var(--emerald);">✓ ${ar ? "جميع المرشحين المقارنين متوافقون في الوظيفة ومعايير التقييم." : "Compared candidates share compatible position, role, and rubric criteria."}</div>`;
 
   const headCells = cands
     .map(
       (c) => `
       <th>
         <div><strong>${esc(c.display_name)}</strong></div>
-        <div style="font-size:11px;font-weight:500;color:var(--text-muted);">${esc(c.target_role.toUpperCase())} ${c.years_experience ? `· ${c.years_experience}y` : ""}</div>
+        <div style="font-size:11px;font-weight:500;color:var(--text-muted);">${esc(c.target_role.toUpperCase())}${c.position_title ? ` · ${esc(c.position_title)}` : ""}${c.years_experience ? ` · ${c.years_experience}y` : ""}</div>
       </th>`
     )
     .join("");
 
-  const overallRow = cands
-    .map((c) => `<td><strong style="font-size:15px;color:var(--accent);">${c.overall_avg !== null && c.overall_avg !== undefined ? `${Number(c.overall_avg).toFixed(2)} / 6` : "—"}</strong></td>`)
+  const readinessRow = cands
+    .map((c) => {
+      const rd = c.ai_and_system_guidance?.assessment_readiness;
+      if (!rd) return "<td>—</td>";
+      const cls = rd.status === "Sufficient Evidence" ? "badge-emerald" : rd.status === "Partially Assessed" ? "badge-amber" : "badge-rose";
+      const cov = rd.coverage_pct != null ? `${rd.coverage_pct}%` : ar ? "غير كافية" : "N/A";
+      return `<td><span class="badge ${cls}">${esc(ar ? rd.status_ar : rd.status)}</span><div style="font-size:11px;color:var(--text-muted);margin-top:3px;">${ar ? "التغطية:" : "Coverage:"} ${esc(cov)} · ${ar ? "الثقة:" : "Conf:"} <code>${esc(rd.overall_confidence)}</code></div></td>`;
+    })
     .join("");
 
-  const recRow = cands
-    .map((c) => `<td><span class="badge ${c.latest_recommendation === "HIRE" || c.latest_recommendation === "STRONG_HIRE" ? "badge-emerald" : "badge-amber"}">${esc(c.latest_recommendation)}</span></td>`)
+  const sysGuidanceRow = cands
+    .map((c) => {
+      const g = c.ai_and_system_guidance || {};
+      return `<td><span class="badge badge-reviewed">${esc(g.recommended_role_level || "Insufficient Evidence")}</span></td>`;
+    })
+    .join("");
+
+  const humanDecRow = cands
+    .map((c) => {
+      const hd = c.human_decisions || {};
+      const rec = hd.latest_recommendation || c.latest_recommendation || "PENDING";
+      const cls = rec === "HIRE" || rec === "STRONG_HIRE" ? "badge-emerald" : rec === "NO_HIRE" ? "badge-rose" : "badge-amber";
+      const notes = (hd.interviewer_notes || []).slice(0, 2);
+      return `<td>
+        <span class="badge ${cls}">${esc(rec)}</span>
+        ${hd.final_rationale ? `<div style="font-size:11.5px;margin-top:4px;color:var(--text-secondary);">${esc(hd.final_rationale)}</div>` : ""}
+        ${notes.length ? `<ul style="margin:4px 0 0 14px;font-size:11px;color:var(--text-muted);">${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+      </td>`;
+    })
+    .join("");
+
+  const strengthsWeakRow = cands
+    .map((c) => {
+      const ev = c.demonstrated_evidence || {};
+      const st = (ev.strong_areas || []).slice(0, 2);
+      const wk = (ev.weak_areas || []).slice(0, 2);
+      const ms = (ev.missing_competencies || []).slice(0, 3);
+      return `<td style="font-size:11.5px;">
+        ${st.length ? `<div style="color:var(--emerald);"><strong>✓</strong> ${st.map((x) => esc(x)).join("<br/>")}</div>` : ""}
+        ${wk.length ? `<div style="color:var(--rose);margin-top:4px;"><strong>✗</strong> ${wk.map((x) => esc(x)).join("<br/>")}</div>` : ""}
+        ${ms.length ? `<div style="color:var(--amber);margin-top:4px;"><strong>○ ${ar ? "غير مقيّم:" : "Missing:"}</strong> ${ms.map((x) => esc(x)).join(", ")}</div>` : ""}
+        ${!st.length && !wk.length && !ms.length ? "—" : ""}
+      </td>`;
+    })
+    .join("");
+
+  const resumeRow = cands
+    .map((c) => {
+      const rc = c.resume_claims || {};
+      const sk = (rc.skills || []).slice(0, 6);
+      return `<td style="font-size:11.5px;color:var(--text-muted);">
+        ${sk.length ? sk.map((s) => `<span class="badge badge-draft" style="margin:2px;">${esc(s)}</span>`).join("") : ar ? "لا مهارات مسجلة" : "No skills listed"}
+      </td>`;
+    })
     .join("");
 
   const topicRows = topics
@@ -4795,7 +4890,11 @@ async function renderCandidateComparisonWorkspace() {
         ${cands
           .map((c) => {
             const m = c.categories && c.categories[tp.slug];
-            return `<td>${m ? `<strong>${Number(m.mean).toFixed(2)} / 6</strong> <span style="font-size:11px;color:var(--text-muted);">(${m.count})</span>` : "—"}</td>`;
+            return `<td>${
+              m
+                ? `<strong>${Number(m.mean).toFixed(2)} / 6</strong> <span style="font-size:11px;color:var(--text-muted);">(${m.count}${m.ceiling_level ? ` · L${m.ceiling_level}` : ""} · ${esc(m.confidence || "low")})</span>`
+                : `<span style="color:var(--text-muted);font-size:11.5px;">${ar ? "غير مقيّم" : "Not assessed"}</span>`
+            }</td>`;
           })
           .join("")}
       </tr>`
@@ -4804,16 +4903,18 @@ async function renderCandidateComparisonWorkspace() {
 
   wrap.innerHTML = `
     <div class="panel">
-      <div class="panel-header">
-        <h3 class="panel-title">📊 Side-by-Side Candidate Comparison (${cands.length})</h3>
-      </div>
+      ${filterHeader}
+      ${warningBanner}
       <div style="overflow-x:auto;">
         <table class="data-table">
-          <thead><tr><th>Competency / Metric</th>${headCells}</tr></thead>
+          <thead><tr><th>${ar ? "الكفاءة / بُعد التقييم" : "Competency / Evaluation Dimension"}</th>${headCells}</tr></thead>
           <tbody>
-            <tr><td><strong>Overall Technical Average</strong></td>${overallRow}</tr>
-            <tr><td><strong>Latest Decision</strong></td>${recRow}</tr>
+            <tr><td><strong>🛡️ ${ar ? "جاهزية التقييم وكفاية الأدلة" : "Assessment Readiness & Confidence"}</strong></td>${readinessRow}</tr>
+            <tr><td><strong>👤 ${ar ? "القرار البشري وملاحظات المحاور" : "Human Decision & Evaluation Notes"}</strong></td>${humanDecRow}</tr>
+            <tr><td><strong>🔬 ${ar ? "نقاط القوة والضعف والكفاءات المفقودة" : "Demonstrated Strengths, Weaknesses & Missing"}</strong></td>${strengthsWeakRow}</tr>
             ${topicRows}
+            <tr><td><strong>🤖 ${ar ? "التوجيه الآلي للمستوى (منفصل عن القرار)" : "System Role Guidance (Separate from Decision)"}</strong></td>${sysGuidanceRow}</tr>
+            <tr><td><strong>📄 ${ar ? "ادعاءات السيرة الذاتية (غير مثبتة)" : "Resume Claims (Unverified Self-Report)"}</strong></td>${resumeRow}</tr>
           </tbody>
         </table>
       </div>

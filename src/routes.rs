@@ -4981,6 +4981,8 @@ async fn delete_position(
 #[derive(Debug, Default, Deserialize)]
 struct CompareQuery {
     ids: Option<String>,
+    position_id: Option<String>,
+    target_role: Option<String>,
 }
 
 async fn compare_candidates(
@@ -5000,7 +5002,40 @@ async fn compare_candidates(
         .take(5)
         .collect();
 
-    let target_ids: Vec<String> = if ids.is_empty() {
+    let pos_filter = q
+        .position_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(str::to_string);
+    let role_filter = q
+        .target_role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(str::to_string);
+
+    let target_ids: Vec<String> = if !ids.is_empty() {
+        ids
+    } else if let Some(ref pid) = pos_filter {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM candidate WHERE company_id = ?1 AND position_id = ?2 ORDER BY created_at DESC LIMIT 5",
+        )?;
+        let rows: Vec<String> = stmt
+            .query_map(params![auth.company_id, pid], |r| r.get(0))?
+            .flatten()
+            .collect();
+        rows
+    } else if let Some(ref rf) = role_filter {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM candidate WHERE company_id = ?1 AND LOWER(target_role) = LOWER(?2) ORDER BY created_at DESC LIMIT 5",
+        )?;
+        let rows: Vec<String> = stmt
+            .query_map(params![auth.company_id, rf], |r| r.get(0))?
+            .flatten()
+            .collect();
+        rows
+    } else {
         let mut stmt = conn.prepare(
             "SELECT id FROM candidate WHERE company_id = ?1 ORDER BY created_at DESC LIMIT 4",
         )?;
@@ -5009,26 +5044,94 @@ async fn compare_candidates(
             .flatten()
             .collect();
         rows
-    } else {
-        ids
     };
 
-    let mut compared = Vec::new();
+    // Load company positions for the filter dropdown
+    let mut pos_stmt = conn.prepare(
+        "SELECT id, title, target_role, COALESCE(blueprint_id, '') FROM job_position WHERE company_id = ?1 ORDER BY created_at DESC",
+    )?;
+    let positions: Vec<Value> = pos_stmt
+        .query_map(params![auth.company_id], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "title": r.get::<_, String>(1)?,
+                "target_role": r.get::<_, String>(2)?,
+                "blueprint_id": r.get::<_, String>(3)?
+            }))
+        })?
+        .flatten()
+        .collect();
+
+    let mut compared: Vec<Value> = Vec::new();
     let mut all_topics: BTreeMap<String, String> = BTreeMap::new();
+    let mut seen_roles: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut seen_positions: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut seen_templates: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut seen_modes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut seen_blueprints: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut insufficient_names: Vec<String> = Vec::new();
 
     for cid in target_ids {
-        let row: Option<(String, String, Option<i32>, String, String)> = conn
+        let row: Option<(String, String, Option<i32>, String, String, Option<String>)> = conn
             .query_row(
-                "SELECT display_name, target_role, years_experience, skills_json, resume_text
+                "SELECT display_name, target_role, years_experience, skills_json, resume_text, position_id
                  FROM candidate WHERE id = ?1 AND company_id = ?2",
                 params![cid, auth.company_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .ok();
-        let Some((name, role, yoe, skills_j, resume)) = row else {
+        let Some((name, role, yoe, skills_j, resume, cand_position_id)) = row else {
             continue;
         };
         let skills: Vec<String> = serde_json::from_str(&skills_j).unwrap_or_default();
+
+        let (position_title, blueprint_id, blueprint_prompt_version): (Option<String>, Option<String>, Option<String>) =
+            if let Some(ref pid) = cand_position_id {
+                conn.query_row(
+                    "SELECT jp.title, jp.blueprint_id, COALESCE(bp.prompt_version, '')
+                     FROM job_position jp
+                     LEFT JOIN jd_blueprint bp ON bp.id = jp.blueprint_id
+                     WHERE jp.id = ?1 AND jp.company_id = ?2",
+                    params![pid, auth.company_id],
+                    |r| {
+                        let pv: String = r.get(2)?;
+                        Ok((
+                            Some(r.get::<_, String>(0)?),
+                            r.get::<_, Option<String>>(1)?,
+                            if pv.is_empty() { None } else { Some(pv) },
+                        ))
+                    },
+                )
+                .unwrap_or((None, None, None))
+            } else {
+                (None, None, None)
+            };
+
+        // Latest session metadata for rubric/template/mode compatibility
+        let latest_session: Option<(String, String, Option<String>, String, String, String)> = conn
+            .query_row(
+                "SELECT s.id, s.target_role, s.template_id, COALESCE(s.interview_mode, 'combined'),
+                        COALESCE(s.final_recommendation, ''), COALESCE(s.final_rationale, '')
+                 FROM interview_session s
+                 WHERE s.candidate_id = ?1 AND s.company_id = ?2
+                 ORDER BY COALESCE(s.completed_at, s.started_at) DESC LIMIT 1",
+                params![cid, auth.company_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .ok();
+
+        let latest_report = latest_session
+            .as_ref()
+            .and_then(|(sid, _, _, _, _, _)| compute_full_report(&conn, sid).ok());
 
         let mut cat_stmt = conn.prepare(
             "SELECT t.slug, t.name_en, ROUND(AVG(ae.score), 2), COUNT(ae.id)
@@ -5054,7 +5157,20 @@ async fn compare_candidates(
         {
             all_topics.insert(pair.0.clone(), pair.1.clone());
             all_scores.push(pair.2);
-            cat_map.insert(pair.0, json!({ "mean": pair.2, "count": pair.3 }));
+            let (ceiling, conf) = latest_report
+                .as_ref()
+                .and_then(|rep| rep.scores.topic_summaries.iter().find(|ts| ts.topic_slug == pair.0))
+                .map(|ts| (ts.ceiling_level, ts.confidence.clone()))
+                .unwrap_or((0, "low".to_string()));
+            cat_map.insert(
+                pair.0,
+                json!({
+                    "mean": pair.2,
+                    "count": pair.3,
+                    "ceiling_level": ceiling,
+                    "confidence": conf
+                }),
+            );
         }
 
         let overall_avg = if all_scores.is_empty() {
@@ -5062,6 +5178,7 @@ async fn compare_candidates(
         } else {
             Some(((all_scores.iter().sum::<f64>() / all_scores.len() as f64) * 100.0).round() / 100.0)
         };
+
         let latest_rec: String = conn
             .query_row(
                 "SELECT final_recommendation FROM interview_session
@@ -5072,6 +5189,86 @@ async fn compare_candidates(
             )
             .unwrap_or_else(|_| "PENDING".into());
 
+        // Human evaluation notes from latest session
+        let mut human_notes: Vec<String> = Vec::new();
+        let mut strong_areas: Vec<String> = Vec::new();
+        let mut weak_areas: Vec<String> = Vec::new();
+        let mut missing_competencies: Vec<String> = Vec::new();
+
+        if let Some(ref rep) = latest_report {
+            for ts in &rep.scores.topic_summaries {
+                all_topics
+                    .entry(ts.topic_slug.clone())
+                    .or_insert_with(|| ts.topic_name_en.clone());
+                if ts.weight > 0.0 && ts.answer_count == 0 {
+                    missing_competencies.push(ts.topic_name_en.clone());
+                }
+            }
+            for s in rep.scores.strong_areas.iter().take(3) {
+                strong_areas.push(format!("[{}] L{} ({}/6) — {}", s.topic_slug, s.level, s.score, s.summary_en));
+            }
+            for w in rep.scores.weak_areas.iter().take(3) {
+                weak_areas.push(format!("[{}] L{} ({}/6) — {}", w.topic_slug, w.level, w.score, w.summary_en));
+            }
+            for a in rep.answers.iter().filter(|a| !a.notes.trim().is_empty()).take(4) {
+                human_notes.push(format!("[{}] {}", a.topic_slug, a.notes.trim()));
+            }
+            if rep.scores.assessment_readiness.status == "Insufficient Evidence" {
+                insufficient_names.push(name.clone());
+            }
+        } else {
+            insufficient_names.push(name.clone());
+        }
+
+        let (sess_id, sess_role, sess_tpl, sess_mode, sess_rationale) = match &latest_session {
+            Some((sid, srole, stpl, smode, _, srat)) => (
+                Some(sid.clone()),
+                srole.clone(),
+                stpl.clone().unwrap_or_else(|| "custom".into()),
+                smode.clone(),
+                srat.clone(),
+            ),
+            None => (None, role.clone(), "none".into(), "none".into(), String::new()),
+        };
+
+        seen_roles.insert(sess_role.to_lowercase());
+        seen_positions.insert(cand_position_id.clone().unwrap_or_else(|| "unassigned".into()));
+        if sess_id.is_some() {
+            seen_templates.insert(sess_tpl.clone());
+            seen_modes.insert(sess_mode.clone());
+        }
+        if let Some(ref bp) = blueprint_id {
+            seen_blueprints.insert(bp.clone());
+        }
+
+        let rubric_signature = format!(
+            "role:{}|template:{}|mode:{}|blueprint:{}",
+            sess_role.to_lowercase(),
+            sess_tpl,
+            sess_mode,
+            blueprint_id.as_deref().unwrap_or("none")
+        );
+
+        let readiness_json = latest_report
+            .as_ref()
+            .map(|rep| json!(rep.scores.assessment_readiness))
+            .unwrap_or_else(|| {
+                json!({
+                    "status": "Insufficient Evidence",
+                    "status_ar": "أدلة غير كافية (Insufficient Evidence)",
+                    "required_competencies_count": 0,
+                    "assessed_competencies_count": 0,
+                    "coverage_pct": null,
+                    "evidence_completeness_pct": null,
+                    "overall_confidence": "low",
+                    "unresolved_critical_gaps": ["No interview session recorded yet."],
+                    "reasons_en": ["No interview session has been conducted for this candidate yet."],
+                    "reasons_ar": ["لم تُجرَ أي مقابلة لهذا المرشح بعد."]
+                })
+            });
+
+        let resume_excerpt: String = resume.trim().chars().take(180).collect();
+
         compared.push(json!({
             "candidate_id": cid,
             "display_name": name,
@@ -5081,11 +5278,90 @@ async fn compare_candidates(
             "has_resume": !resume.trim().is_empty(),
             "overall_avg": overall_avg,
             "latest_recommendation": latest_rec,
-            "categories": cat_map
+            "categories": cat_map,
+            // WP-05 structured provenance & compatibility
+            "position_id": cand_position_id,
+            "position_title": position_title,
+            "blueprint_id": blueprint_id,
+            "blueprint_prompt_version": blueprint_prompt_version,
+            "latest_session_id": sess_id,
+            "rubric_signature": rubric_signature,
+            // Strict 4-way separation (no opaque single-score ranking!)
+            "resume_claims": {
+                "skills": skills,
+                "years_experience": yoe,
+                "has_resume": !resume.trim().is_empty(),
+                "resume_excerpt": resume_excerpt
+            },
+            "ai_and_system_guidance": {
+                "recommended_role_level": latest_report.as_ref().map(|r| r.scores.recommended_role_level.clone()).unwrap_or_else(|| "Insufficient Evidence".into()),
+                "recommended_role_evidence_en": latest_report.as_ref().map(|r| r.scores.recommended_role_evidence_en.clone()).unwrap_or_default(),
+                "assessment_readiness": readiness_json
+            },
+            "demonstrated_evidence": {
+                "evidence_coverage_pct": latest_report.as_ref().and_then(|r| r.scores.assessment_readiness.coverage_pct),
+                "overall_confidence": latest_report.as_ref().map(|r| r.scores.assessment_readiness.overall_confidence.clone()).unwrap_or_else(|| "low".into()),
+                "strong_areas": strong_areas,
+                "weak_areas": weak_areas,
+                "missing_competencies": missing_competencies
+            },
+            "human_decisions": {
+                "latest_recommendation": latest_rec,
+                "final_rationale": sess_rationale,
+                "interviewer_name": latest_report.as_ref().map(|r| r.interviewer_name.clone()).unwrap_or_default(),
+                "interviewer_notes": human_notes
+            }
         }));
     }
 
+    // Build rubric & blueprint compatibility warnings
+    let mut compat_warnings: Vec<String> = Vec::new();
+    if compared.len() >= 2 {
+        if seen_positions.len() > 1 {
+            compat_warnings.push(
+                "Candidates belong to different job positions — filter by a single position for apples-to-apples comparison.".into(),
+            );
+        }
+        if seen_roles.len() > 1 {
+            compat_warnings.push(format!(
+                "Incompatible target role rubrics detected ({}) — depth expectations differ across levels.",
+                seen_roles.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if seen_templates.len() > 1 {
+            compat_warnings.push(
+                "Candidates were evaluated using different interview templates/rubrics — topic weights and question sets are not identical.".into(),
+            );
+        }
+        if seen_modes.len() > 1 {
+            compat_warnings.push(format!(
+                "Candidates were evaluated in different interview modes ({}).",
+                seen_modes.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if seen_blueprints.len() > 1 {
+            compat_warnings.push(
+                "Candidates are linked to different JD blueprint versions.".into(),
+            );
+        }
+    }
+    if !insufficient_names.is_empty() {
+        compat_warnings.push(format!(
+            "Insufficient interview evidence recorded for: {}. Do not compare on unverified resume claims alone.",
+            insufficient_names.join(", ")
+        ));
+    }
+
+    let compatible = compat_warnings.is_empty();
+
     Ok(Json(json!({
+        "position_filter": pos_filter,
+        "positions": positions,
+        "ranking_policy": "evidence_based_no_single_score_rank",
+        "compatibility": {
+            "compatible": compatible,
+            "warnings": compat_warnings
+        },
         "topics": all_topics.into_iter().map(|(slug, name)| json!({"slug": slug, "name": name})).collect::<Vec<_>>(),
         "candidates": compared
     })))
