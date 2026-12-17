@@ -3670,16 +3670,56 @@ async fn analyze_jd_blueprint(
     if req.raw_jd_text.trim().is_empty() {
         return Err(AppError::Validation("Job description text is required".into()));
     }
-    let conn = pool.conn.lock().unwrap();
-    let auth = crate::iam::authenticate(&conn, &headers, None)?;
-    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+    let (auth, bank, ai_cfg) = {
+        let conn = pool.conn.lock().unwrap();
+        let auth = crate::iam::authenticate(&conn, &headers, None)?;
+        crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+        let bank = load_all_questions_from_db(&conn, false)?;
+        let ai_cfg = crate::ai::load_company_ai_config(&conn, &auth.company_id)?;
+        (auth, bank, ai_cfg)
+    };
 
-    let bank = load_all_questions_from_db(&conn, false)?;
+    // Always run deterministic Question Bank coverage validation as ground truth
     let analysis = crate::blueprint::analyze_job_description(
         &req.raw_jd_text,
         Some(&req.target_role),
         &bank,
     );
+
+    // Real configurable AI interpretation when provider is enabled (never silently fabricated)
+    let mut ai_powered = false;
+    let mut analysis_mode = "deterministic_fallback".to_string();
+    let mut ai_notice = String::new();
+    let mut ai_insights: Option<Value> = None;
+
+    if ai_cfg.is_enabled() {
+        let sys = "You are a Principal Engineering Hiring Architect. Analyze the Job Description to produce a structured technical interview blueprint. \
+                   Return ONLY strict JSON with keys: \
+                   {\"estimated_seniority\": \"junior\"|\"backend\"|\"senior\"|\"lead\"|\"architect\", \
+                    \"technologies\": [string], \"domain_requirements\": [string], \
+                    \"key_responsibilities\": [string], \"preferred_competencies\": [string], \
+                    \"required_competencies\": [{\"name\": string, \"topic_slug\": string, \"depth_level_1_to_5\": number, \"weight\": number, \"why_included\": string, \"practical_expectation\": string}]}";
+        let usr = format!(
+            "Requested Target Role: {}\nJob Description:\n{}",
+            req.target_role,
+            req.raw_jd_text.trim()
+        );
+        match crate::ai::invoke_json_completion(&ai_cfg, sys, &usr).await {
+            Ok(parsed) => {
+                ai_powered = true;
+                analysis_mode = "ai_plus_deterministic_validation".to_string();
+                ai_insights = Some(parsed);
+            }
+            Err(e) => {
+                ai_notice = format!(
+                    "AI provider ({}) unavailable: {}. Showing deterministic Question Bank coverage validation only.",
+                    ai_cfg.provider, e
+                );
+            }
+        }
+    } else {
+        ai_notice = "AI provider is disabled. Showing deterministic Question Bank coverage validation only. Configure Ollama / OpenAI / Gemini in Settings -> AI Provider for AI JD interpretation.".into();
+    }
 
     let title = if req.title.trim().is_empty() {
         format!("{} Blueprint", analysis.detected_role.to_uppercase())
@@ -3691,6 +3731,7 @@ async fn analyze_jd_blueprint(
     let now = now_iso();
     if req.save {
         let id = new_id();
+        let conn = pool.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO jd_blueprint
              (id, company_id, created_by, title, target_role, raw_jd_text, competencies_json, suggested_plan_json, gaps_json, created_at)
@@ -3718,8 +3759,9 @@ async fn analyze_jd_blueprint(
             "jd_blueprint",
             Some(&id),
             &format!(
-                "Generated JD blueprint '{}' ({}% bank coverage, {} gap(s))",
+                "Generated JD blueprint '{}' (mode={}, {}% bank coverage, {} gap(s))",
                 title,
+                analysis_mode,
                 analysis.coverage_score_pct,
                 analysis.gaps.len()
             ),
@@ -3732,6 +3774,12 @@ async fn analyze_jd_blueprint(
         "title": title,
         "detected_role": analysis.detected_role,
         "coverage_score_pct": analysis.coverage_score_pct,
+        "ai_powered": ai_powered,
+        "analysis_mode": analysis_mode,
+        "ai_provider": ai_cfg.provider,
+        "ai_model": ai_cfg.model,
+        "ai_notice": ai_notice,
+        "ai_insights": ai_insights,
         "competencies": analysis.competencies,
         "gaps": analysis.gaps,
         "suggested_plan": analysis.suggested_plan,

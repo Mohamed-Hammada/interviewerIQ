@@ -2236,6 +2236,7 @@ async function renderCandidatesMasterDetail(candidates, sessions) {
             ${cand.notes ? `<div style="font-size:12px;color:var(--text-muted);margin-top:3px;">${esc(cand.notes)}</div>` : ""}
           </div>
           <div style="display:flex;gap:6px;align-items:center;">
+            ${can("interviews:conduct") ? `<button class="btn btn-sm btn-secondary" onclick='openResumeJdAiModal(${JSON.stringify({ name: cand.display_name, role: cand.target_role, resume_text: cand.resume_text || "" }).replace(/'/g, "&#39;")})'>🤖 AI Resume vs JD</button>` : ""}
             ${can("candidates:write") ? `<button class="btn btn-sm" onclick='openCandidateEditorModal(${JSON.stringify(cand).replace(/'/g, "&#39;")})'>✎ ${ar ? "تعديل" : "Edit"}</button>` : ""}
             ${(can("interviews:conduct") || can("candidates:delete")) ? `
             <div class="menu-wrap">
@@ -2316,6 +2317,14 @@ window.openCandidateEditorModal = function (cand) {
       <input class="input" id="ceRef" value="${esc(cand?.reference_code || "")}" />
     </div>
     <div class="form-group">
+      <label class="form-label">${ar ? "المهارات (مفصولة بفاصلة)" : "Skills (Comma-Separated)"}</label>
+      <input class="input" id="ceSkills" value="${esc((cand?.skills || []).join(", "))}" placeholder="Java 21, Spring Boot, Kafka, PostgreSQL" />
+    </div>
+    <div class="form-group">
+      <label class="form-label">${ar ? "نص السيرة الذاتية (اختياري — للتحليل مع الوصف الوظيفي)" : "Resume / CV Text (Optional — for AI Resume vs JD Analysis)"}</label>
+      <textarea class="textarea" id="ceResume" rows="3" placeholder="Paste candidate resume summary or key experience claims...">${esc(cand?.resume_text || "")}</textarea>
+    </div>
+    <div class="form-group">
       <label class="form-label">${ar ? "ملاحظات" : "Notes"}</label>
       <textarea class="textarea" id="ceNotes">${esc(cand?.notes || "")}</textarea>
     </div>
@@ -2325,12 +2334,16 @@ window.openCandidateEditorModal = function (cand) {
   document.getElementById("ceSaveBtn").addEventListener("click", async () => {
     try {
       const expRaw = document.getElementById("ceExp").value;
+      const skillsRaw = document.getElementById("ceSkills")?.value || "";
+      const skills = skillsRaw.split(",").map((s) => s.trim()).filter(Boolean);
       const payload = {
         display_name: document.getElementById("ceName").value,
         target_role: document.getElementById("ceRole").value,
         years_experience: expRaw ? Number(expRaw) : null,
         reference_code: document.getElementById("ceRef").value,
         notes: document.getElementById("ceNotes").value,
+        resume_text: document.getElementById("ceResume")?.value || "",
+        skills,
       };
       if (isEdit) {
         await api(`/api/candidates/${encodeURIComponent(cand.id)}`, { method: "PUT", body: JSON.stringify(payload) });
@@ -3883,6 +3896,16 @@ window.renderBlueprintResult = function (bp) {
       </div>`
     : `<div class="alert-banner" style="margin-bottom:12px;border-color:var(--emerald);">✓ All extracted JD competencies have full coverage in your Question Bank!</div>`;
 
+  const aiModeBanner = bp.ai_powered
+    ? `<div class="alert-banner" style="margin-bottom:10px;border-color:var(--accent);">
+        🤖 <strong>AI-Powered Interpretation + Deterministic Bank Validation</strong> (${esc(bp.ai_provider || "")} · ${esc(bp.ai_model || "")})
+        ${bp.ai_insights?.key_responsibilities?.length ? `<div style="font-size:12px;margin-top:4px;"><strong>Key Responsibilities:</strong> ${bp.ai_insights.key_responsibilities.map(esc).join(" · ")}</div>` : ""}
+        ${bp.ai_insights?.required_competencies?.length ? `<div style="font-size:12px;margin-top:4px;"><strong>Why Included:</strong> ${bp.ai_insights.required_competencies.slice(0, 4).map((x) => `${esc(x.name)} (${esc(x.why_included || "")})`).join(" | ")}</div>` : ""}
+      </div>`
+    : bp.ai_notice
+      ? `<div class="alert-banner" style="margin-bottom:10px;">⚙ ${esc(bp.ai_notice)}</div>`
+      : "";
+
   wrap.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
       <div>
@@ -3892,6 +3915,7 @@ window.renderBlueprintResult = function (bp) {
       </div>
       <button class="btn btn-primary btn-sm" onclick="applyLastBlueprintToInterview()">▶ Apply Blueprint to Interview Plan</button>
     </div>
+    ${aiModeBanner}
     ${gapsHtml}
     <div style="overflow-x:auto;max-height:36vh;">
       <table class="data-table">
@@ -4915,4 +4939,56 @@ window.downloadAuthenticatedExport = async function (url, filename, openInTab) {
   } catch (err) {
     toast(err.message);
   }
+};
+
+
+window.openResumeJdAiModal = async function (candInfo) {
+  const cfg = await api("/api/ai/config").catch(() => ({ enabled: false }));
+  const disabledNotice = !cfg.enabled
+    ? `<div class="alert-box alert-danger" style="margin-bottom:10px;">
+        AI Provider is disabled. Configure Ollama / OpenAI / Gemini in
+        <button class="btn btn-sm btn-secondary" style="margin-inline-start:6px;" onclick="closeModal(); state.settingsTab='ai'; navigate('settings');">Settings → AI Provider</button>
+      </div>`
+    : `<div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">Provider: <strong>${esc(cfg.provider.toUpperCase())}</strong> (${esc(cfg.model)})</div>`;
+
+  openModal(
+    `🤖 AI Resume vs Job Description · ${candInfo.name}`,
+    `
+    ${disabledNotice}
+    <div class="form-group">
+      <label class="form-label">Candidate Resume / CV Text</label>
+      <textarea class="textarea" id="rjResumeInp" rows="4" placeholder="Paste candidate resume text...">${esc(candInfo.resume_text || "")}</textarea>
+    </div>
+    <div class="form-group">
+      <label class="form-label">Target Job Description</label>
+      <textarea class="textarea" id="rjJdInp" rows="4" placeholder="Paste job description requirements..."></textarea>
+    </div>
+    <button class="btn btn-primary btn-sm" ${cfg.enabled ? "" : "disabled"} id="rjAnalyzeBtn">⚡ Cross-Analyze Resume vs JD</button>
+    <div id="rjOutputBox" style="margin-top:12px;"></div>
+    `
+  );
+  document.getElementById("rjAnalyzeBtn")?.addEventListener("click", async () => {
+    const out = document.getElementById("rjOutputBox");
+    if (out) out.innerHTML = `<div style="font-size:12.5px;color:var(--text-secondary);">Analyzing resume against JD...</div>`;
+    try {
+      const res = await api("/api/ai/analyze-resume-jd", {
+        method: "POST",
+        body: JSON.stringify({
+          resume_text: document.getElementById("rjResumeInp").value,
+          jd_text: document.getElementById("rjJdInp").value,
+          target_role: candInfo.role || "senior",
+        }),
+      });
+      const a = res.analysis || {};
+      out.innerHTML = `
+        <div class="lang-box" style="border-inline-start:3px solid var(--accent);">
+          <div style="font-size:12.5px;margin-bottom:6px;"><strong>Fit Summary:</strong> ${esc(a.fit_summary || "")}</div>
+          ${(a.claims_to_verify || []).length ? `<div style="font-size:12.5px;margin-bottom:6px;"><strong>🔍 Experience Claims to Probe:</strong><ul>${a.claims_to_verify.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
+          ${(a.skill_gaps || []).length ? `<div style="font-size:12.5px;color:var(--amber);margin-bottom:6px;"><strong>⚠ Skill Gaps:</strong> ${a.skill_gaps.map(esc).join(", ")}</div>` : ""}
+          ${(a.tailored_questions || []).length ? `<div style="font-size:12.5px;"><strong>🎯 Tailored Probes:</strong><ul>${a.tailored_questions.map((q) => `<li><strong>[${esc(q.topic)}]</strong> ${esc(q.question_en)} ${q.question_ar ? `<div dir="rtl" style="color:var(--text-secondary);">${esc(q.question_ar)}</div>` : ""}</li>`).join("")}</ul></div>` : ""}
+        </div>`;
+    } catch (err) {
+      if (out) out.innerHTML = `<div class="alert-box alert-danger">${esc(err.message)}</div>`;
+    }
+  });
 };
