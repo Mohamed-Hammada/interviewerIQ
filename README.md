@@ -34,7 +34,12 @@ Then open **`http://127.0.0.1:8080`** in your browser.
 - **Interviewer**: `interviewer@acme.dev` / `Interviewer123!`
 - **Hiring Manager (Viewer)**: `viewer@acme.dev` / `Viewer123!`
 
-- **SQLite Database**: `data/interview.db` (`PRAGMA foreign_keys = ON`, `WAL` mode, migrations `V1`–`V6` applied automatically).
+- **SQLite Database**: `data/interview.db` (`PRAGMA foreign_keys = ON`, `WAL` mode, migrations `V1`–`V7` applied automatically).
+- **Production / Remote Deployment Env Vars**:
+  - `HOST=0.0.0.0` (defaults to `127.0.0.1`; non-loopback hosts automatically disable demo credentials unless `ALLOW_DEMO_IN_REMOTE=true`)
+  - `INTERVIEWIQ_MASTER_KEY` (AES-256-GCM master key for encrypting stored AI API keys at rest)
+  - `INTERVIEWIQ_CORS_ORIGINS` (comma-separated allowed origins; defaults to loopback `http://127.0.0.1:8080,http://localhost:8080`)
+  - `DISABLE_DEMO_SEED=true` (disables demo account creation)
 - **Startup Backups**: Automatically copies `data/interview.db` to `backups/interview-YYYYMMDD-HHMMSS.db` on startup and retains the last **7** backups.
 - **Custom Port / Data Folder**:
   ```powershell
@@ -45,9 +50,10 @@ Then open **`http://127.0.0.1:8080`** in your browser.
 
 ## Key Capabilities
 
-1. **Job Description → Interview Blueprint & Coverage Gap Detector (`src/blueprint.rs`)**:
-   - Paste a JD or upload `.txt`/`.md` to extract required competencies, target seniority, and matched Question Bank items.
-   - Explicitly flags **Coverage Gaps** where the bank lacks questions (never pretends to cover what it doesn't) and applies the blueprint to a new interview plan in 1 click.
+1. **AI-Powered Job Description → Interview Blueprint & Deterministic Coverage Gap Detector (`src/blueprint.rs`, `src/ai.rs`)**:
+   - Uses your configured AI provider (`Ollama` / `OpenAI-compatible` / `Gemini`) to interpret competencies, seniority, responsibilities, and rationale while validating every requirement deterministically against your live Question Bank.
+   - Explicitly flags **Coverage Gaps** where the bank lacks questions and falls back honestly to deterministic bank validation (`ai_powered: false`) when AI is disabled or unreachable.
+   - Includes **Static Code Review & Diff** (non-executing, zero untrusted server execution) and optional browser **Interviewer Voice Dictation** (`ar-EG` / `en-US`).
 2. **Understanding vs. Memorization & Deterministic Adaptive Engine (`src/engine.rs`)**:
    - Situation-based bilingual (`EN` + `AR`) prompts across core Java/Spring/DB/Microservices/Messaging/System Design/Leadership topics.
    - Depth-Probe Ladder (`WHAT -> WHY -> WHAT IF (Twist Probe) -> HOW TO VERIFY -> WHEN NOT TO USE`) with interactive Knowledge-Point tracking and Memorization Red-Flag detection.

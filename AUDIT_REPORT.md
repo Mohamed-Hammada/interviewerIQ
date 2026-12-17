@@ -107,4 +107,4 @@ Status legend: `VERIFIED` | `PARTIALLY IMPLEMENTED` | `UI ONLY` | `API ONLY` | `
 ## 7. Actual Build & Test Results
 
 - **Baseline (`cargo test --test full_suite` before audit fixes)**: `12 passed; 0 failed` (`3.21s`).
-- **Post-Fix Verification (`cargo test` after critical security & selector fixes)**: `13 passed; 0 failed; 0 ignored` (`3.78s`), including `test_audit_security_expiry_revocation_and_sysdesign` verifying `401 Unauthorized` on all 7 locked-down routes, logout token revocation (`401`), expired session token rejection (`401`), and `GET/PUT /api/sessions/:id/sysdesign` persistence.
+- **Post-Remediation Sprint Verification (`fix/implementation-audit-remediation`, `cargo test`)**: **`14 passed; 0 failed; 0 ignored` (`3.01s`)**. See [`FEATURE_STATUS.md`](FEATURE_STATUS.md) and [`REMEDIATION_CHANGELOG.md`](REMEDIATION_CHANGELOG.md) for the complete post-remediation status and commit history.
