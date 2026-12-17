@@ -11,6 +11,8 @@ const state = {
   user: null,
   activeCompanyId: localStorage.getItem("iq_active_company_id") || null,
   dashboardCompanyFilter: "all",
+  dashboardTab: "overview", // overview | calibration
+  selectedPanelId: null,
   settingsTab: "thresholds", // thresholds | iam
   currentView: "dashboard",
   activeSessionId: localStorage.getItem("iq_active_session") || null,
@@ -444,6 +446,110 @@ window.setDashboardCompanyFilter = function (companyId) {
   renderDashboardAnalytics();
 };
 
+window.switchDashboardTab = function (tab) {
+  state.dashboardTab = tab;
+  renderDashboardAnalytics();
+};
+
+async function renderCalibrationView(box, filterHtml, tabBar, ar) {
+  const filterParam = encodeURIComponent(state.dashboardCompanyFilter || state.activeCompanyId || "all");
+  const cal = await api(`/api/analytics/calibration?company_id=${filterParam}`);
+
+  const ivRows = (cal.interviewers || [])
+    .map((iv) => {
+      const badgeCls =
+        iv.tendency === "Strict"
+          ? "badge-amber"
+          : iv.tendency === "Lenient"
+            ? "badge-accent"
+            : iv.tendency === "Balanced"
+              ? "badge-emerald"
+              : "";
+      const sign = iv.delta_from_mean > 0 ? "+" : "";
+      return `
+        <tr>
+          <td><strong>👤 ${esc(iv.interviewer_name)}</strong></td>
+          <td style="font-size:12px;color:var(--text-muted);">🏢 ${esc(iv.company_name)}</td>
+          <td>${iv.sessions_count}</td>
+          <td>${iv.evaluated_count}</td>
+          <td><strong>${iv.mean_score.toFixed(2)} / 6</strong></td>
+          <td style="font-weight:700;color:${Math.abs(iv.delta_from_mean) >= 0.45 ? "var(--amber)" : "var(--emerald)"};">${sign}${iv.delta_from_mean.toFixed(2)}</td>
+          <td>±${iv.std_dev.toFixed(2)}</td>
+          <td><span class="badge ${badgeCls}">${esc(iv.tendency)}</span></td>
+          <td>${iv.memorization_catches}</td>
+        </tr>`;
+    })
+    .join("");
+
+  const topicRows = (cal.topic_consistency || [])
+    .map((tp) => {
+      const chips = (tp.breakdown || [])
+        .map((b) => `<span class="badge" style="font-size:11px;margin-inline-end:4px;">${esc(b.interviewer)}: <strong>${b.mean.toFixed(2)}</strong></span>`)
+        .join("");
+      return `
+        <tr>
+          <td><strong>${esc(tp.topic_name)}</strong></td>
+          <td>${tp.interviewer_count}</td>
+          <td><strong>${tp.spread.toFixed(2)}</strong></td>
+          <td>${tp.needs_calibration ? `<span class="badge badge-amber">⚠ Calibration Recommended</span>` : `<span class="badge badge-emerald">✓ Aligned</span>`}</td>
+          <td>${chips}</td>
+        </tr>`;
+    })
+    .join("");
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+      ${filterHtml}
+      <div style="display:flex;gap:8px;">
+        ${can("interviews:conduct") ? `<button class="btn btn-secondary btn-sm" onclick="openJdBlueprintModal()">📄 JD Blueprint</button>` : ""}
+        ${can("interviews:conduct") ? `<button class="btn btn-primary btn-sm" onclick="navigate('start')">▶ ${esc(t("btn_new_interview"))}</button>` : ""}
+      </div>
+    </div>
+    ${tabBar}
+    <div class="alert-banner" style="margin-bottom:16px;">
+      ⚖ <strong>${ar ? "ملاحظة المعايرة:" : "Calibration Principle:"}</strong> ${esc(cal.guidance)}
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:12px;margin-bottom:18px;">
+      <div class="panel" style="padding:14px 16px;">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">Benchmark Mean Score</div>
+        <div style="font-size:26px;font-weight:900;margin:4px 0;color:var(--accent);">${Number(cal.company_mean || 0).toFixed(2)} <span style="font-size:13px;color:var(--text-muted);">/ 6</span></div>
+        <div style="font-size:12px;color:var(--text-secondary);">Across ${cal.total_evaluated_answers} scored answers</div>
+      </div>
+      <div class="panel" style="padding:14px 16px;">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">Calibrated Interviewers</div>
+        <div style="font-size:26px;font-weight:900;margin:4px 0;">${(cal.interviewers || []).length}</div>
+        <div style="font-size:12px;color:var(--text-secondary);">With evaluated answers in scope</div>
+      </div>
+      <div class="panel" style="padding:14px 16px;">
+        <div style="font-size:11px;font-weight:800;text-transform:uppercase;color:var(--text-muted);">Topics Needing Alignment</div>
+        <div style="font-size:26px;font-weight:900;margin:4px 0;color:var(--amber);">${(cal.topic_consistency || []).filter((x) => x.needs_calibration).length}</div>
+        <div style="font-size:12px;color:var(--text-secondary);">Interviewer spread ≥ 1.00 pts</div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-bottom:18px;">
+      <div class="panel-header"><h3 class="panel-title">⚖ ${ar ? "مقارنة تقييمات المحاورين (Strict vs Lenient)" : "Interviewer Scoring Tendencies (Strict · Balanced · Lenient)"}</h3></div>
+      <div style="overflow-x:auto;">
+        <table class="data-table">
+          <thead><tr><th>Interviewer</th><th>Company</th><th>Sessions</th><th>Answers</th><th>Mean Score</th><th>Δ vs Mean</th><th>Spread (σ)</th><th>Tendency</th><th>Memo Catches</th></tr></thead>
+          <tbody>${ivRows || `<tr><td colspan="9" style="color:var(--text-muted);">Score answers across interviews to generate calibration insights.</td></tr>`}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header"><h3 class="panel-title">📐 ${ar ? "اتساق التقييم حسب التصنيف" : "Competency Scoring Consistency Across Interviewers"}</h3></div>
+      <div style="overflow-x:auto;">
+        <table class="data-table">
+          <thead><tr><th>Category</th><th>Interviewers</th><th>Spread</th><th>Status</th><th>Per-Interviewer Means</th></tr></thead>
+          <tbody>${topicRows || `<tr><td colspan="5" style="color:var(--text-muted);">No multi-interviewer topic data yet.</td></tr>`}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
 window.openSessionFromDashboard = async function (sessionId, companyId, isCompleted) {
   if (companyId && companyId !== state.activeCompanyId) {
     state.activeCompanyId = companyId;
@@ -491,6 +597,17 @@ async function renderDashboardAnalytics() {
         <span class="badge badge-accent" style="font-size:12px;padding:5px 10px;">🏢 ${esc(state.user?.company_name || "Workspace")}</span>
         ${can("iam:manage") ? `<button class="btn btn-sm btn-secondary" onclick="openCreateCompanyModal()">+ New Company</button>` : ""}
       </div>`;
+
+  const tabBar = `
+    <div style="display:flex;gap:8px;margin-bottom:16px;border-bottom:1px solid var(--border-subtle);padding-bottom:10px;">
+      <button class="btn btn-sm ${state.dashboardTab !== "calibration" ? "btn-primary" : "btn-secondary"}" onclick="switchDashboardTab('overview')">📊 ${ar ? "نظرة عامة ومؤشرات الأداء" : "Overview & KPIs"}</button>
+      <button class="btn btn-sm ${state.dashboardTab === "calibration" ? "btn-primary" : "btn-secondary"}" onclick="switchDashboardTab('calibration')">⚖ ${ar ? "معايرة المحاورين (Calibration)" : "Interviewer Calibration"}</button>
+    </div>`;
+
+  if (state.dashboardTab === "calibration") {
+    await renderCalibrationView(box, filterHtml, tabBar, ar);
+    return;
+  }
 
   // Category performance bars
   const catRows = (data.category_performance || [])
@@ -607,12 +724,14 @@ async function renderDashboardAnalytics() {
     .join("");
 
   box.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
       ${filterHtml}
       <div style="display:flex;gap:8px;">
+        ${can("interviews:conduct") ? `<button class="btn btn-secondary btn-sm" onclick="openJdBlueprintModal()">📄 JD Blueprint</button>` : ""}
         ${can("interviews:conduct") ? `<button class="btn btn-primary btn-sm" onclick="navigate('start')">▶ ${esc(t("btn_new_interview"))}</button>` : ""}
       </div>
     </div>
+    ${tabBar}
 
     <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:12px;margin-bottom:18px;">
       <div class="panel" style="padding:14px 16px;">
@@ -902,9 +1021,6 @@ async function renderStartInterview() {
     })
     .join("");
 
-  const activeIv = state.interviewers.find((i) => i.id === state.interviewerId);
-  const activeCo = state.companies.find((c) => c.id === state.companyId);
-
   const draftWarn =
     dash.stats.draft_questions > 0
       ? `<div class="alert-banner">
@@ -925,10 +1041,13 @@ async function renderStartInterview() {
           <div>
             <h2 class="panel-title">${ar ? "إعداد مقابلة جديدة" : "Configure New Interview"}</h2>
             <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">
-              🏢 ${esc(activeCo?.name || "Acme Engineering")} · 👤 ${ar ? "المحاور:" : "Interviewer:"} <strong>${esc(activeIv?.display_name || "Lead Interviewer")}</strong>
+              🏢 ${esc(state.user?.company_name || "Workspace")} · 👤 ${ar ? "المحاور:" : "Interviewer:"} <strong>${esc(state.user?.name || "Interviewer")}</strong>
             </div>
           </div>
-          <button class="btn btn-sm btn-ghost" onclick="navigate('today')">← ${ar ? "عودة" : "Back"}</button>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button class="btn btn-sm btn-secondary" onclick="openJdBlueprintModal()">📄 ${ar ? "توليد من الوصف الوظيفي (JD)" : "Generate from Job Description"}</button>
+            <button class="btn btn-sm btn-ghost" onclick="navigate('today')">← ${ar ? "عودة" : "Back"}</button>
+          </div>
         </div>
 
         <div class="grid-2">
@@ -1221,6 +1340,12 @@ function syncDraftFromDom() {
   if (twistChk) ed.twist_asked = twistChk.checked;
   if (twistSel) ed.twist_passed = twistSel.value !== "" ? twistSel.value === "true" : null;
   if (notesBox) ed.notes = notesBox.value;
+  const evQ = document.getElementById("evQuoteBox");
+  const evM = document.getElementById("evMisconBox");
+  const evN = document.getElementById("evNextValBox");
+  if (evQ) ed.evidence_quote = evQ.value;
+  if (evM) ed.misconception = evM.value;
+  if (evN) ed.next_validation = evN.value;
   if (document.getElementById("dimPractical")) ed.practical_rating = readOptInt("dimPractical");
   if (document.getElementById("dimProblem")) ed.problem_solving_rating = readOptInt("dimProblem");
   if (document.getElementById("dimDepth")) ed.depth_rating = readOptInt("dimDepth");
@@ -1428,11 +1553,26 @@ function paintFocusCockpit() {
         ${drawerHtml}
       </div>
 
-      <!-- Compact Single-Line Autosaving Note -->
+      <!-- Compact Single-Line Autosaving Note + Collapsible Structured Evidence -->
       <div class="zen-note-row">
         <strong style="font-size:13px;color:var(--text-secondary);white-space:nowrap;">${ar ? "ملاحظة:" : "Note:"}</strong>
         <input class="zen-note-input" id="evalNotesBox" value="${esc(ed.notes)}" placeholder="${ar ? "اكتب دليلاً سريعاً (يُحفظ تلقائياً)..." : "Type quick evidence note (autosaves)..."}" />
+        <button type="button" class="btn btn-sm btn-ghost" style="white-space:nowrap;font-size:11.5px;" onclick="toggleStructuredEvidenceBox()">🔬 ${ar ? "+ أدلة" : "+ Evidence"}</button>
         <span style="font-size:11.5px;color:var(--text-muted);white-space:nowrap;" id="autosaveStatus">${curSq.evaluation ? (ar ? "محفوظ ✓" : "Saved ✓") : ""}</span>
+      </div>
+      <div id="structuredEvidenceWrap" class="${ed.evidence_quote || ed.misconception || ed.next_validation ? "" : "hidden"}" style="margin-top:8px;padding:10px 12px;background:var(--bg-elevated);border:1px solid var(--border-subtle);border-radius:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;">
+        <div>
+          <label style="font-size:11px;font-weight:700;color:var(--text-muted);display:block;margin-bottom:3px;">💬 What candidate said (Evidence Quote)</label>
+          <input class="input" id="evQuoteBox" style="padding:5px 8px;font-size:12.2px;" value="${esc(ed.evidence_quote || "")}" placeholder="e.g. Correctly explained Outbox pattern..." />
+        </div>
+        <div>
+          <label style="font-size:11px;font-weight:700;color:var(--rose);display:block;margin-bottom:3px;">⚠ Misconception Observed</label>
+          <input class="input" id="evMisconBox" style="padding:5px 8px;font-size:12.2px;" value="${esc(ed.misconception || "")}" placeholder="e.g. Confused volatile with atomic..." />
+        </div>
+        <div>
+          <label style="font-size:11px;font-weight:700;color:var(--accent);display:block;margin-bottom:3px;">→ Next Validation Probe</label>
+          <input class="input" id="evNextValBox" style="padding:5px 8px;font-size:12.2px;" value="${esc(ed.next_validation || "")}" placeholder="e.g. Ask about consumer idempotency..." />
+        </div>
       </div>
     `;
   }
@@ -1779,6 +1919,9 @@ async function submitEvaluation(advanceToNext) {
           hints_used: ed.hints_used,
           time_spent_sec: 0,
           notes: ed.notes,
+          evidence_quote: document.getElementById("evQuoteBox")?.value?.trim() || ed.evidence_quote || "",
+          misconception: document.getElementById("evMisconBox")?.value?.trim() || ed.misconception || "",
+          next_validation: document.getElementById("evNextValBox")?.value?.trim() || ed.next_validation || "",
           kp_results: kpResults,
         }),
       }
@@ -1928,9 +2071,13 @@ async function renderInterviewsWorkspace(params = {}) {
         <button class="seg-btn ${state.interviewsTab === "reports" ? "active" : ""}" onclick="switchInterviewsTab('reports')">
           ${ar ? `تقارير الأدلة (${sessions.length})` : `Evidence Reports (${sessions.length})`}
         </button>
+        <button class="seg-btn ${state.interviewsTab === "panels" ? "active" : ""}" onclick="switchInterviewsTab('panels')">
+          👥 ${ar ? "لجان المقابلات (Panels)" : "Panels & Blind Debrief"}
+        </button>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         ${can("candidates:write") ? `<button class="btn btn-sm" onclick="openCandidateEditorModal(null)">+ ${ar ? "مرشح جديد" : "Add Candidate"}</button>` : ""}
+        ${can("interviews:conduct") ? `<button class="btn btn-sm btn-secondary" onclick="openCreatePanelModal()">👥 ${ar ? "لجنة جديدة" : "New Panel"}</button>` : ""}
         ${can("interviews:conduct") ? `<button class="btn btn-sm btn-primary" onclick="navigate('start')">▶ ${esc(t("btn_new_interview"))}</button>` : `<span class="badge badge-amber">Read-Only View</span>`}
       </div>
     </div>
@@ -1939,6 +2086,8 @@ async function renderInterviewsWorkspace(params = {}) {
 
   if (state.interviewsTab === "candidates") {
     await renderCandidatesMasterDetail(candidates, sessions);
+  } else if (state.interviewsTab === "panels") {
+    await renderPanelsWorkspace();
   } else {
     await renderReportDetailPane(sessions, state.selectedReportSessionId);
   }
@@ -2343,6 +2492,38 @@ async function renderReportDetailPane(sessions, selectedId) {
           <ul>${evidenceList(sc.memorized_suspects, ar ? "لا يوجد اشتباه حفظ." : "None flagged.")}</ul>
         </div>
       </div>
+
+      ${(rep.answers || []).length > 0 ? `
+      <div style="margin-top:18px;">
+        <h3 style="margin:0 0 10px;font-size:15px;">🔬 ${ar ? "سجل الأدلة التفصيلي لكل كفاءة (Evidence Engine)" : "Structured Candidate Evidence per Competency"} (${rep.answers.length})</h3>
+        <div style="display:grid;gap:10px;">
+          ${rep.answers
+            .map((a) => {
+              const badgeCls = a.score >= 5 ? "badge-emerald" : a.score >= 4 ? "badge-accent" : a.score >= 3 ? "badge-amber" : "badge-rose";
+              return `
+                <div class="lang-box" style="padding:12px 14px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+                    <div>
+                      <strong>${esc(a.topic_name_en)}</strong>
+                      <code style="font-size:11.5px;margin-inline-start:6px;">${esc(a.question_id)} · L${a.level}</code>
+                    </div>
+                    <span class="badge ${badgeCls}">${a.score} / 6 · ${esc(a.outcome)}</span>
+                  </div>
+                  <div style="font-size:12.8px;color:var(--text-secondary);margin-bottom:6px;">${esc(a.question_en)}</div>
+                  <ul style="margin:4px 0;padding-inline-start:18px;font-size:12.6px;">
+                    ${a.evidence_quote ? `<li><strong>💬 Evidence:</strong> ${esc(a.evidence_quote)}</li>` : ""}
+                    ${a.hit_kps && a.hit_kps.length ? `<li style="color:var(--emerald);"><strong>✓ Demonstrated KPs:</strong> ${a.hit_kps.map(esc).join(", ")}</li>` : ""}
+                    ${a.missed_kps && a.missed_kps.length ? `<li style="color:var(--amber);"><strong>✗ Missed KPs:</strong> ${a.missed_kps.map(esc).join(", ")}</li>` : ""}
+                    ${a.misconception ? `<li style="color:var(--rose);"><strong>⚠ Misconception:</strong> ${esc(a.misconception)}</li>` : ""}
+                    ${a.twist_asked ? `<li><strong>⚡ Twist Probe:</strong> ${a.twist_passed === true ? "✓ Passed" : a.twist_passed === false ? "✗ Failed" : "Asked"}</li>` : ""}
+                    ${a.next_validation ? `<li style="color:var(--accent);"><strong>→ Next Validation:</strong> ${esc(a.next_validation)}</li>` : ""}
+                    ${a.notes ? `<li><strong>📝 Note:</strong> ${esc(a.notes)}</li>` : ""}
+                  </ul>
+                </div>`;
+            })
+            .join("")}
+        </div>
+      </div>` : ""}
     </div>
   `;
 
@@ -3497,3 +3678,512 @@ document.addEventListener("DOMContentLoaded", async () => {
     navigate("dashboard");
   }
 });
+
+
+/* ==========================================================================
+   PHASE 1 P0-A: JOB DESCRIPTION -> INTERVIEW BLUEPRINT MODAL & PLAN APPLIER
+   ========================================================================== */
+window.toggleStructuredEvidenceBox = function () {
+  const el = document.getElementById("structuredEvidenceWrap");
+  if (el) el.classList.toggle("hidden");
+};
+
+window.openJdBlueprintModal = async function () {
+  const saved = await api("/api/blueprints").catch(() => []);
+  const savedHtml = saved.length
+    ? `
+      <div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--border-subtle);">
+        <div style="font-size:11.5px;font-weight:800;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px;">Saved Blueprints (${saved.length})</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          ${saved
+            .slice(0, 6)
+            .map(
+              (bp) =>
+                `<button type="button" class="btn btn-sm btn-secondary" onclick='renderBlueprintResult(${JSON.stringify({
+                  id: bp.id,
+                  title: bp.title,
+                  detected_role: bp.target_role,
+                  coverage_score_pct: bp.competencies?.length
+                    ? Math.round(
+                        (bp.competencies.reduce((s, c) => s + (c.coverage_status === "covered" ? 1 : c.coverage_status === "partial" ? 0.5 : 0), 0) /
+                          bp.competencies.length) *
+                          100
+                      )
+                    : 0,
+                  competencies: bp.competencies,
+                  gaps: bp.gaps,
+                  suggested_plan: bp.suggested_plan,
+                }).replace(/'/g, "&#39;")})'>📄 ${esc(bp.title)} (${esc(bp.target_role)})</button>`
+            )
+            .join("")}
+        </div>
+      </div>`
+    : "";
+
+  openModal(
+    "📄 Job Description → Interview Blueprint",
+    `
+    <p style="font-size:12.8px;color:var(--text-secondary);margin-top:0;">
+      Paste a Job Description or upload a <code>.txt</code> / <code>.md</code> file. InterviewIQ extracts required competencies, maps them to your Question Bank, detects coverage gaps, and builds a ready-to-launch Interview Plan.
+    </p>
+    <div class="grid-2">
+      <div class="form-group">
+        <label class="form-label">Blueprint Title</label>
+        <input class="input" id="jdTitleInp" placeholder="e.g. Senior Java FinTech Engineer" />
+      </div>
+      <div class="form-group">
+        <label class="form-label">Target Seniority</label>
+        <select class="select" id="jdRoleInp">
+          <option value="auto">Auto-detect from JD</option>
+          <option value="junior">Junior</option>
+          <option value="backend">Mid / Backend</option>
+          <option value="senior">Senior</option>
+          <option value="lead">Tech Lead</option>
+          <option value="architect">Architect</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-group">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+        <label class="form-label" style="margin:0;">Job Description Text</label>
+        <label class="btn btn-sm btn-ghost" style="cursor:pointer;font-size:11.5px;padding:2px 8px;">
+          📎 Load .txt / .md file
+          <input type="file" id="jdFileInp" accept=".txt,.md,.text" style="display:none;" />
+        </label>
+      </div>
+      <textarea class="textarea" id="jdRawText" rows="5" placeholder="Paste JD requirements: Java 21, Spring Boot, PostgreSQL, Kafka, Payments Ledger, Kubernetes, Technical Leadership..."></textarea>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <button class="btn btn-primary" id="analyzeJdBtn">⚡ Analyze JD & Build Blueprint</button>
+      <button class="btn btn-sm btn-ghost" type="button" onclick="fillSampleFinTechJd()">Load Sample FinTech JD</button>
+    </div>
+    <div id="jdBlueprintResult" style="margin-top:16px;"></div>
+    ${savedHtml}
+    `
+  );
+
+  document.getElementById("jdFileInp")?.addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      document.getElementById("jdRawText").value = String(reader.result || "");
+      if (!document.getElementById("jdTitleInp").value) {
+        document.getElementById("jdTitleInp").value = file.name.replace(/\.[^.]+$/, "");
+      }
+    };
+    reader.readAsText(file);
+  });
+
+  document.getElementById("analyzeJdBtn").addEventListener("click", async () => {
+    const raw = document.getElementById("jdRawText").value.trim();
+    if (!raw) {
+      toast("Paste a Job Description first");
+      return;
+    }
+    try {
+      const bp = await api("/api/blueprints/analyze", {
+        method: "POST",
+        body: JSON.stringify({
+          title: document.getElementById("jdTitleInp").value.trim(),
+          target_role: document.getElementById("jdRoleInp").value,
+          raw_jd_text: raw,
+          save: true,
+        }),
+      });
+      renderBlueprintResult(bp);
+      toast(`Blueprint generated (${bp.coverage_score_pct}% bank coverage) ✓`);
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+};
+
+window.fillSampleFinTechJd = function () {
+  document.getElementById("jdTitleInp").value = "Senior Java Payments Engineer";
+  document.getElementById("jdRawText").value =
+    "We are hiring a Senior Java 21 Backend Engineer (6+ years) for our Banking & Payments Ledger team.\n" +
+    "Requirements:\n" +
+    "- Deep Java Concurrency, JVM tuning, and Spring Boot (@Transactional, Security)\n" +
+    "- PostgreSQL isolation levels, Redis caching, and high-throughput SQL\n" +
+    "- Event-driven Microservices with Kafka (delivery semantics, Outbox pattern, idempotency)\n" +
+    "- Payments domain: double-entry ledger, settlement, reconciliation\n" +
+    "- Kubernetes, Docker, and AWS EKS deployment\n" +
+    "- Technical Leadership & Production ownership";
+};
+
+window.renderBlueprintResult = function (bp) {
+  const wrap = document.getElementById("jdBlueprintResult");
+  if (!wrap) return;
+  window._lastBlueprint = bp;
+
+  const rows = (bp.competencies || [])
+    .map((c) => {
+      const stCls = c.coverage_status === "covered" ? "badge-emerald" : c.coverage_status === "partial" ? "badge-amber" : "badge-rose";
+      const qChips = (c.matched_questions || [])
+        .map((q) => `<code style="font-size:11px;margin-inline-end:4px;">${esc(q.id)} (L${q.level})</code>`)
+        .join("");
+      return `
+        <tr>
+          <td><strong>${esc(c.requirement)}</strong><div style="font-size:11.5px;color:var(--text-muted);">${esc(c.assessment_focus)}</div></td>
+          <td><span class="badge badge-level">L${c.required_level}</span></td>
+          <td><span class="badge ${stCls}">${esc(c.coverage_status.toUpperCase())}</span></td>
+          <td>${qChips || `<span style="font-size:11.5px;color:var(--rose);">No matching bank questions</span>`}</td>
+        </tr>`;
+    })
+    .join("");
+
+  const gapsHtml = (bp.gaps || []).length
+    ? `<div class="alert-box alert-danger" style="margin-bottom:12px;">
+        <strong>⚠ Question Bank Coverage Gaps Detected (${bp.gaps.length}):</strong>
+        <ul style="margin:6px 0 0;padding-inline-start:18px;font-weight:500;">
+          ${bp.gaps.map((g) => `<li>${esc(g)}</li>`).join("")}
+        </ul>
+      </div>`
+    : `<div class="alert-banner" style="margin-bottom:12px;border-color:var(--emerald);">✓ All extracted JD competencies have full coverage in your Question Bank!</div>`;
+
+  wrap.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+      <div>
+        <strong>${esc(bp.title)}</strong>
+        <span class="badge badge-accent" style="margin-inline-start:6px;">Role: ${esc((bp.detected_role || "senior").toUpperCase())}</span>
+        <span class="badge ${bp.coverage_score_pct >= 75 ? "badge-emerald" : "badge-amber"}" style="margin-inline-start:6px;">Bank Coverage: ${bp.coverage_score_pct}%</span>
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="applyLastBlueprintToInterview()">▶ Apply Blueprint to Interview Plan</button>
+    </div>
+    ${gapsHtml}
+    <div style="overflow-x:auto;max-height:36vh;">
+      <table class="data-table">
+        <thead><tr><th>JD Requirement & Focus</th><th>Level</th><th>Coverage</th><th>Matched Bank Questions</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  `;
+};
+
+window.applyLastBlueprintToInterview = async function () {
+  const bp = window._lastBlueprint;
+  if (!bp || !bp.suggested_plan) return;
+  closeModal();
+  if (state.currentView !== "start") {
+    navigate("start");
+    await new Promise((r) => setTimeout(r, 350));
+  }
+  const plan = bp.suggested_plan;
+  const planMap = {};
+  (plan.topics || []).forEach((t) => {
+    planMap[t.topic_slug] = t;
+  });
+
+  document.querySelectorAll(".st-topic-cb").forEach((cb) => {
+    const slug = cb.getAttribute("data-slug");
+    const matched = planMap[slug];
+    cb.checked = Boolean(matched);
+    if (matched) {
+      const lvlEl = document.querySelector(`.st-topic-lvl[data-slug="${slug}"]`);
+      const wEl = document.querySelector(`.st-topic-weight[data-slug="${slug}"]`);
+      const sampEl = document.querySelector(`.st-topic-sample[data-slug="${slug}"]`);
+      if (lvlEl) lvlEl.value = String(matched.start_level || 3);
+      if (wEl) wEl.value = String(matched.weight || 1.5);
+      if (sampEl && matched.sample_question_id) sampEl.value = matched.sample_question_id;
+    }
+  });
+  const budgetEl = document.getElementById("stBudget");
+  if (budgetEl && plan.time_budget_min) budgetEl.value = String(plan.time_budget_min);
+  toast(`Applied Blueprint "${bp.title}" (${(plan.topics || []).length} categories + sample questions) ✓`);
+};
+
+/* ==========================================================================
+   PHASE 1 P0-D: MULTI-INTERVIEWER PANELS & BLIND HIRING DEBRIEF
+   ========================================================================== */
+async function renderPanelsWorkspace() {
+  const wrap = document.getElementById("interviewsBody");
+  const panels = await api("/api/panels");
+  if (panels.length === 0) {
+    wrap.innerHTML = `
+      <div class="panel" style="text-align:center;padding:30px;">
+        <h3 style="margin:0 0 8px;">👥 No Interview Panels Yet</h3>
+        <p style="color:var(--text-secondary);font-size:13.5px;max-width:520px;margin:0 auto 14px;">
+          Create a Multi-Interviewer Panel to assign Java Technical, System Design, Business/FinTech, and Engineering Manager rounds with blind independent scorecards and a structured Hiring Debrief.
+        </p>
+        ${can("interviews:conduct") ? `<button class="btn btn-primary" onclick="openCreatePanelModal()">+ Create First Interview Panel</button>` : ""}
+      </div>`;
+    return;
+  }
+
+  if (!state.selectedPanelId || !panels.some((p) => p.id === state.selectedPanelId)) {
+    state.selectedPanelId = panels[0].id;
+  }
+
+  const leftList = panels
+    .map(
+      (p) => `
+      <button class="master-item ${p.id === state.selectedPanelId ? "active" : ""}" onclick="selectPanel('${esc(p.id)}')">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <strong>${esc(p.candidate_name)}</strong>
+          <span class="badge ${p.status === "closed" ? "badge-emerald" : p.status === "debrief" ? "badge-accent" : "badge-amber"}" style="font-size:10px;">${esc(p.status.toUpperCase())}</span>
+        </div>
+        <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${esc(p.title)}</div>
+        <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">${p.submitted_count}/${p.panelist_count} scorecards submitted ${p.final_decision ? `· <strong>${esc(p.final_decision)}</strong>` : ""}</div>
+      </button>`
+    )
+    .join("");
+
+  wrap.innerHTML = `
+    <div class="master-detail-grid">
+      <div class="master-list">${leftList}</div>
+      <div class="detail-pane" id="panelDetailPane">Loading panel...</div>
+    </div>
+  `;
+
+  await renderPanelDetail(state.selectedPanelId);
+}
+
+window.selectPanel = function (panelId) {
+  state.selectedPanelId = panelId;
+  renderPanelsWorkspace();
+};
+
+async function renderPanelDetail(panelId) {
+  const pane = document.getElementById("panelDetailPane");
+  if (!pane) return;
+  const data = await api(`/api/panels/${encodeURIComponent(panelId)}`);
+  const p = data.panel;
+  const assigns = data.assignments || [];
+  const myAssign = assigns.find((a) => a.is_mine);
+
+  const blindBanner = data.blind_active
+    ? `<div class="alert-banner" style="margin-bottom:14px;">
+        🔒 <strong>Blind Evaluation Active:</strong> Peer scores and recommendations are hidden until you submit your own independent scorecard below.
+      </div>`
+    : "";
+
+  const cardsHtml = assigns
+    .map((a) => {
+      const badgeCls =
+        a.status === "submitted"
+          ? a.masked
+            ? "badge-amber"
+            : "badge-emerald"
+          : "";
+      return `
+        <div class="lang-box" style="margin-bottom:10px;padding:12px 14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>
+              <strong>👤 ${esc(a.interviewer_name)}</strong> ${a.is_mine ? `<span class="badge badge-accent" style="font-size:10px;">YOU</span>` : ""}
+              <span class="badge" style="font-size:11px;margin-inline-start:6px;">${esc(a.focus_area)}</span>
+            </div>
+            <span class="badge ${badgeCls}">${a.masked ? "🔒 SUBMITTED (BLIND)" : esc(a.status.toUpperCase())}</span>
+          </div>
+          ${a.status === "submitted"
+            ? a.masked
+              ? `<div style="font-size:12.5px;color:var(--text-muted);margin-top:6px;">🔒 ${esc(a.rationale)}</div>`
+              : `<div style="margin-top:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                  <span class="badge badge-accent">Score: ${Number(a.score_summary || 0).toFixed(2)} / 6</span>
+                  <span class="badge badge-emerald">${esc(a.recommendation)}</span>
+                  <span style="font-size:11.5px;color:var(--text-muted);">Submitted: ${esc((a.submitted_at || "").slice(0, 16).replace("T", " "))}</span>
+                </div>
+                <p style="margin:6px 0 0;font-size:13px;color:var(--text-secondary);">${esc(a.rationale)}</p>`
+            : `<div style="font-size:12.5px;color:var(--text-muted);margin-top:6px;">Awaiting independent scorecard submission...</div>`}
+        </div>`;
+    })
+    .join("");
+
+  const myFormHtml =
+    myAssign && p.status !== "closed" && can("interviews:conduct")
+      ? `
+      <div class="panel" style="margin-top:14px;background:var(--bg-elevated);">
+        <h4 style="margin:0 0 10px;">✍ ${myAssign.status === "submitted" ? "Update Your Independent Scorecard" : "Submit Your Independent Scorecard"} (${esc(myAssign.focus_area)})</h4>
+        <div class="grid-2">
+          <div class="form-group">
+            <label class="form-label">Score Summary (1.0 – 6.0)</label>
+            <input class="input" id="panelMyScore" type="number" step="0.1" min="1" max="6" value="${myAssign.score_summary || 4.5}" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Independent Recommendation</label>
+            <select class="select" id="panelMyRec">
+              <option value="STRONG_HIRE" ${myAssign.recommendation === "STRONG_HIRE" ? "selected" : ""}>Strong Hire</option>
+              <option value="HIRE" ${!myAssign.recommendation || myAssign.recommendation === "HIRE" ? "selected" : ""}>Hire</option>
+              <option value="LEAN_HIRE" ${myAssign.recommendation === "LEAN_HIRE" ? "selected" : ""}>Lean Hire</option>
+              <option value="NO_HIRE" ${myAssign.recommendation === "NO_HIRE" ? "selected" : ""}>No Hire</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Evidence-Backed Rationale (Required)</label>
+          <textarea class="textarea" id="panelMyRationale" rows="3" placeholder="Summarize demonstrated depth, production ownership, and any red flags...">${esc(myAssign.status === "submitted" ? myAssign.rationale : "")}</textarea>
+        </div>
+        <button class="btn btn-primary btn-sm" onclick="submitMyPanelEval('${esc(p.id)}')">✓ Submit Independent Evaluation</button>
+      </div>`
+      : "";
+
+  const debriefCloseHtml =
+    !data.blind_active && p.status !== "closed" && can("interviews:conduct")
+      ? `
+      <div class="panel" style="margin-top:14px;border:1px solid var(--accent);">
+        <h4 style="margin:0 0 10px;">🏁 Final Hiring Debrief Decision</h4>
+        <div class="grid-2">
+          <div class="form-group">
+            <label class="form-label">Final Panel Decision</label>
+            <select class="select" id="panelFinalDec">
+              <option value="STRONG_HIRE">Strong Hire</option>
+              <option value="HIRE" selected>Hire</option>
+              <option value="LEAN_HIRE">Lean Hire</option>
+              <option value="NO_HIRE">No Hire</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Consensus Avg Score</label>
+            <input class="input" disabled value="${data.consensus_avg_score !== null && data.consensus_avg_score !== undefined ? `${Number(data.consensus_avg_score).toFixed(2)} / 6.00` : "Pending scores"}" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Debrief Consensus Summary</label>
+          <textarea class="textarea" id="panelFinalSummary" rows="2" placeholder="Final synthesis of panel strengths, risks, and leveling recommendation..."></textarea>
+        </div>
+        <button class="btn btn-primary btn-sm" onclick="closePanelDecision('${esc(p.id)}')">✓ Finalize & Close Panel</button>
+      </div>`
+      : "";
+
+  const closedBanner =
+    p.status === "closed"
+      ? `<div class="lang-box" style="margin-top:14px;border-inline-start:4px solid var(--emerald);">
+          <strong>🏁 Final Panel Decision: ${esc(p.final_decision)}</strong>
+          ${data.consensus_avg_score ? `<span class="badge badge-accent" style="margin-inline-start:8px;">Consensus: ${Number(data.consensus_avg_score).toFixed(2)} / 6</span>` : ""}
+          <p style="margin:6px 0 0;font-size:13px;">${esc(p.final_summary)}</p>
+        </div>`
+      : "";
+
+  pane.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:14px;">
+      <div>
+        <h3 style="margin:0;">${esc(p.title)}</h3>
+        <div style="font-size:12.5px;color:var(--text-secondary);margin-top:3px;">
+          Candidate: <strong>${esc(p.candidate_name)}</strong> · Role: <strong>${esc(p.target_role.toUpperCase())}</strong>
+          ${data.consensus_avg_score && !data.blind_active ? ` · Consensus Avg: <strong>${Number(data.consensus_avg_score).toFixed(2)} / 6</strong>` : ""}
+        </div>
+      </div>
+      <span class="badge ${p.status === "closed" ? "badge-emerald" : p.status === "debrief" ? "badge-accent" : "badge-amber"}">${esc(p.status.toUpperCase())}</span>
+    </div>
+    ${blindBanner}
+    ${cardsHtml}
+    ${myFormHtml}
+    ${debriefCloseHtml}
+    ${closedBanner}
+  `;
+}
+
+window.submitMyPanelEval = async function (panelId) {
+  try {
+    await api(`/api/panels/${encodeURIComponent(panelId)}/submit`, {
+      method: "POST",
+      body: JSON.stringify({
+        score_summary: Number(document.getElementById("panelMyScore").value),
+        recommendation: document.getElementById("panelMyRec").value,
+        rationale: document.getElementById("panelMyRationale").value.trim(),
+      }),
+    });
+    toast("Independent scorecard submitted — peer evaluations unlocked ✓");
+    renderPanelsWorkspace();
+  } catch (err) {
+    toast(err.message);
+  }
+};
+
+window.closePanelDecision = async function (panelId) {
+  try {
+    await api(`/api/panels/${encodeURIComponent(panelId)}/close`, {
+      method: "POST",
+      body: JSON.stringify({
+        final_decision: document.getElementById("panelFinalDec").value,
+        final_summary: document.getElementById("panelFinalSummary").value.trim(),
+      }),
+    });
+    toast("Hiring Debrief finalized & panel closed ✓");
+    renderPanelsWorkspace();
+  } catch (err) {
+    toast(err.message);
+  }
+};
+
+window.openCreatePanelModal = async function () {
+  const [candidates, interviewers] = await Promise.all([api("/api/candidates"), api("/api/interviewers")]);
+  if (!candidates.length) {
+    toast("Add a candidate first before creating a panel");
+    return;
+  }
+  const candOpts = candidates
+    .map((c) => `<option value="${esc(c.id)}">${esc(c.display_name)} (${esc(c.target_role)})</option>`)
+    .join("");
+  const ivChecks = interviewers
+    .map(
+      (iv, idx) => `
+      <div style="display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--border-subtle);border-radius:8px;margin-bottom:6px;">
+        <input type="checkbox" class="pn-iv-cb" value="${esc(iv.id)}" ${idx < 2 ? "checked" : ""} />
+        <span style="flex:1;font-size:13px;"><strong>${esc(iv.display_name)}</strong> <span style="font-size:11px;color:var(--text-muted);">(${esc(iv.role)})</span></span>
+        <input class="input pn-iv-focus" data-iv="${esc(iv.id)}" style="width:190px;padding:4px 8px;font-size:12px;" value="${idx === 0 ? "Java Core & Concurrency" : idx === 1 ? "System Design & FinTech" : "Leadership & Culture"}" />
+      </div>`
+    )
+    .join("");
+
+  openModal(
+    "👥 Create Multi-Interviewer Panel",
+    `
+    <div class="grid-2">
+      <div class="form-group">
+        <label class="form-label">Candidate</label>
+        <select class="select" id="pnCandSel">${candOpts}</select>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Target Role</label>
+        <select class="select" id="pnRoleSel">
+          <option value="senior">Senior</option>
+          <option value="lead">Tech Lead</option>
+          <option value="architect">Architect</option>
+          <option value="backend">Backend</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-group">
+      <label class="form-label">Panel Title</label>
+      <input class="input" id="pnTitleInp" value="Senior Java FinTech Hiring Loop" />
+    </div>
+    <div class="form-group">
+      <label class="form-label">Assign Panelists & Competency Focus (Blind until each submits)</label>
+      ${ivChecks}
+    </div>
+    <button class="btn btn-primary" id="pnCreateBtn">Create Interview Panel</button>
+    `
+  );
+
+  document.getElementById("pnCreateBtn").addEventListener("click", async () => {
+    const assignments = [];
+    document.querySelectorAll(".pn-iv-cb:checked").forEach((cb) => {
+      const ivId = cb.value;
+      const focus = document.querySelector(`.pn-iv-focus[data-iv="${ivId}"]`)?.value?.trim() || "Technical Round";
+      assignments.push({ interviewer_id: ivId, focus_area: focus, topic_slugs: [] });
+    });
+    if (!assignments.length) {
+      toast("Select at least one panelist");
+      return;
+    }
+    try {
+      const created = await api("/api/panels", {
+        method: "POST",
+        body: JSON.stringify({
+          candidate_id: document.getElementById("pnCandSel").value,
+          title: document.getElementById("pnTitleInp").value.trim(),
+          target_role: document.getElementById("pnRoleSel").value,
+          assignments,
+        }),
+      });
+      state.selectedPanelId = created.panel.id;
+      state.interviewsTab = "panels";
+      closeModal();
+      toast("Interview panel created ✓");
+      navigate("interviews");
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+};

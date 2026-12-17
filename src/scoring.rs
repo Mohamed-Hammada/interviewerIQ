@@ -103,8 +103,16 @@ pub struct ScoredAnswerInput {
     pub memorization_flag: String, // none | suspected | confirmed
     pub twist_asked: bool,
     pub twist_passed: Option<bool>,
+    #[serde(default)]
+    pub hit_kps: Vec<String>,
     pub missed_kps: Vec<String>,
     pub notes: String,
+    #[serde(default)]
+    pub evidence_quote: String,
+    #[serde(default)]
+    pub misconception: String,
+    #[serde(default)]
+    pub next_validation: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

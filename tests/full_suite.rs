@@ -204,8 +204,12 @@ fn test_scoring_isolates_communication_and_detects_feeling_divergence() {
             memorization_flag: "confirmed".into(),
             twist_asked: true,
             twist_passed: Some(false),
+            hit_kps: vec![],
             missed_kps: vec!["kp-lock-ordering".into()],
             notes: "Confident delivery but suggested Thread.yield()".into(),
+            evidence_quote: String::new(),
+            misconception: String::new(),
+            next_validation: String::new(),
         },
         ScoredAnswerInput {
             question_id: "JAVA-CONC-L1-01".into(),
@@ -225,8 +229,12 @@ fn test_scoring_isolates_communication_and_detects_feeling_divergence() {
             memorization_flag: "none".into(),
             twist_asked: false,
             twist_passed: None,
+            hit_kps: vec![],
             missed_kps: vec!["kp-visibility".into()],
             notes: "".into(),
+            evidence_quote: String::new(),
+            misconception: String::new(),
+            next_validation: String::new(),
         },
     ];
 
@@ -951,4 +959,257 @@ async fn test_multi_company_dashboard_analytics_and_access_control() {
     let v_json: Value = serde_json::from_slice(&v_allowed.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(v_json["multi_company_enabled"], true);
     assert_eq!(v_json["kpis"]["total_candidates"], 1);
+}
+
+
+#[tokio::test]
+async fn test_phase1_p0_blueprint_evidence_calibration_and_blind_panel() {
+    let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
+    bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
+    let app = build_app(pool, Path::new("static"));
+
+    let admin_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+    let iv_bearer = format!("Bearer {}", login_token(&app, "interviewer@acme.dev", "Interviewer123!").await);
+
+    // 1. P0-A: JD -> Interview Blueprint + Coverage Gap Detection
+    let bp_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/blueprints/analyze")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(
+                    json!({
+                        "title": "Senior Java Payments & React",
+                        "target_role": "auto",
+                        "raw_jd_text": "Senior Java 21 Spring Boot PostgreSQL Kafka Payments Ledger + React Frontend + Kubernetes",
+                        "save": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bp_resp.status(), StatusCode::OK);
+    let bp: Value = serde_json::from_slice(&bp_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(bp["detected_role"], "senior");
+    assert!(!bp["gaps"].as_array().unwrap().is_empty(), "React/K8s should be flagged as explicit coverage gaps");
+    assert!(!bp["suggested_plan"]["sample_question_ids"].as_array().unwrap().is_empty());
+
+    // 2. P0-B & P0-C: Create candidate, run 2 sessions (Admin=5, Interviewer=2) with structured Evidence
+    let c_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(json!({"display_name": "Tariq M.", "target_role": "senior"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand_id = cand["id"].as_str().unwrap().to_string();
+
+    for (bearer, score) in [(&admin_bearer, 5), (&iv_bearer, 2)] {
+        let s_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/sessions")
+                    .header("content-type", "application/json")
+                    .header("authorization", bearer)
+                    .body(Body::from(
+                        json!({
+                            "candidate_id": cand_id,
+                            "target_role": "senior",
+                            "sample_question_ids": ["JAVA-CONC-L3-04"]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let sess: Value = serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let sid = sess["session"]["id"].as_str().unwrap();
+        let sq_id = sess["questions"][0]["session_question_id"].as_str().unwrap();
+
+        let ev_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/sessions/{sid}/questions/{sq_id}/evaluate"))
+                    .header("content-type", "application/json")
+                    .header("authorization", bearer)
+                    .body(Body::from(
+                        json!({
+                            "outcome": if score >= 4 { "STRONG" } else { "MEMORIZED" },
+                            "score": score,
+                            "evidence_quote": "Explained Outbox pattern clearly",
+                            "misconception": "Missed partial-failure recovery",
+                            "next_validation": "Probe consumer idempotency"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ev_resp.status(), StatusCode::OK);
+
+        // Verify structured Evidence appears in Evidence Report
+        let rep_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/sessions/{sid}/report"))
+                    .header("authorization", bearer)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let rep: Value = serde_json::from_slice(&rep_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(rep["answers"][0]["evidence_quote"], "Explained Outbox pattern clearly");
+        assert_eq!(rep["answers"][0]["misconception"], "Missed partial-failure recovery");
+        assert_eq!(rep["answers"][0]["next_validation"], "Probe consumer idempotency");
+    }
+
+    // Verify P0-C Calibration detects the 3.0-point spread across interviewers on java-core
+    let cal_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/analytics/calibration?company_id=default-company")
+                .header("authorization", &admin_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cal_resp.status(), StatusCode::OK);
+    let cal: Value = serde_json::from_slice(&cal_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(cal["interviewers"].as_array().unwrap().len(), 2);
+    assert_eq!(cal["topic_consistency"][0]["needs_calibration"], true);
+
+    // 3. P0-D: Multi-Interviewer Panel with server-side Blind Evaluation & Debrief
+    let p_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/panels")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(
+                    json!({
+                        "candidate_id": cand_id,
+                        "title": "Senior Java Panel",
+                        "target_role": "senior",
+                        "assignments": [
+                            {"interviewer_id": "default-interviewer", "focus_area": "Java Core"},
+                            {"interviewer_id": "acme-interviewer", "focus_area": "System Design"}
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(p_resp.status(), StatusCode::OK);
+    let panel: Value = serde_json::from_slice(&p_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let panel_id = panel["panel"]["id"].as_str().unwrap();
+
+    // Admin submits first
+    let sub1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/panels/{panel_id}/submit"))
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(
+                    json!({"score_summary": 5.2, "recommendation": "STRONG_HIRE", "rationale": "Deep JMM ownership"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sub1.status(), StatusCode::OK);
+
+    // Interviewer views panel BEFORE submitting -> Admin's scorecard MUST be blind/masked!
+    let blind_view = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/panels/{panel_id}"))
+                .header("authorization", &iv_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bv: Value = serde_json::from_slice(&blind_view.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(bv["blind_active"], true);
+    let admin_card = bv["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["interviewer_id"] == "default-interviewer")
+        .unwrap();
+    assert_eq!(admin_card["masked"], true);
+    assert_eq!(admin_card["recommendation"], "HIDDEN_UNTIL_YOU_SUBMIT");
+
+    // Interviewer submits -> unlocks debrief & consensus average (5.2 + 4.4) / 2 = 4.8
+    let sub2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/panels/{panel_id}/submit"))
+                .header("content-type", "application/json")
+                .header("authorization", &iv_bearer)
+                .body(Body::from(
+                    json!({"score_summary": 4.4, "recommendation": "HIRE", "rationale": "Solid distributed architecture"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sub2.status(), StatusCode::OK);
+    let unlocked: Value = serde_json::from_slice(&sub2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(unlocked["blind_active"], false);
+    assert_eq!(unlocked["panel"]["status"], "debrief");
+    assert_eq!(unlocked["consensus_avg_score"], 4.8);
+
+    // Close panel with Final Hiring Debrief
+    let close_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/panels/{panel_id}/close"))
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(
+                    json!({"final_decision": "HIRE", "final_summary": "Unanimous Senior Hire consensus."}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(close_resp.status(), StatusCode::OK);
+    let closed: Value = serde_json::from_slice(&close_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(closed["panel"]["status"], "closed");
+    assert_eq!(closed["panel"]["final_decision"], "HIRE");
 }

@@ -339,6 +339,12 @@ pub struct EvaluateAnswerReq {
     #[serde(default)]
     pub notes: String,
     #[serde(default)]
+    pub evidence_quote: String,
+    #[serde(default)]
+    pub misconception: String,
+    #[serde(default)]
+    pub next_validation: String,
+    #[serde(default)]
     pub kp_results: Vec<KpEvaluationInput>,
 }
 
@@ -474,4 +480,57 @@ pub struct AuditLogDto {
     pub target_id: Option<String>,
     pub details: String,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyzeJdReq {
+    pub title: String,
+    #[serde(default = "default_auto_role")]
+    pub target_role: String,
+    pub raw_jd_text: String,
+    #[serde(default = "default_true_bp")]
+    pub save: bool,
+}
+
+fn default_auto_role() -> String {
+    "auto".to_string()
+}
+
+fn default_true_bp() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PanelAssignmentInput {
+    pub interviewer_id: String,
+    pub focus_area: String,
+    #[serde(default)]
+    pub topic_slugs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatePanelReq {
+    pub candidate_id: String,
+    pub title: String,
+    #[serde(default = "default_senior_role")]
+    pub target_role: String,
+    pub assignments: Vec<PanelAssignmentInput>,
+}
+
+fn default_senior_role() -> String {
+    "senior".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubmitPanelEvalReq {
+    pub score_summary: f64,
+    pub recommendation: String, // STRONG_HIRE | HIRE | LEAN_HIRE | NO_HIRE
+    pub rationale: String,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClosePanelReq {
+    pub final_decision: String,
+    pub final_summary: String,
 }

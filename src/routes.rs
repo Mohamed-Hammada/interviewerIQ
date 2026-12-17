@@ -53,6 +53,14 @@ pub fn api_router(pool: DbPool) -> Router {
         .route("/api/interviewers", get(list_interviewers).post(create_interviewer))
         .route("/api/dashboard", get(get_dashboard))
         .route("/api/dashboard/analytics", get(get_dashboard_analytics))
+        .route("/api/analytics/calibration", get(get_calibration_analytics))
+        .route("/api/blueprints", get(list_blueprints))
+        .route("/api/blueprints/analyze", post(analyze_jd_blueprint))
+        .route("/api/blueprints/:id", axum::routing::delete(delete_blueprint))
+        .route("/api/panels", get(list_panels).post(create_panel))
+        .route("/api/panels/:id", get(get_panel_detail))
+        .route("/api/panels/:id/submit", post(submit_panel_evaluation))
+        .route("/api/panels/:id/close", post(close_panel))
         .route("/api/topics", get(list_topics).post(create_topic))
         .route("/api/topics/:slug/subtopics", post(create_subtopic))
         .route("/api/templates", get(list_templates))
@@ -2597,8 +2605,8 @@ async fn evaluate_session_question(
                  SET outcome = ?1, score = ?2, practical_rating = ?3, problem_solving_rating = ?4,
                      depth_rating = ?5, communication_rating = ?6, memorization_flag = ?7,
                      twist_asked = ?8, twist_passed = ?9, hints_used = ?10, time_spent_sec = ?11,
-                     notes = ?12, evaluated_at = ?13
-                 WHERE id = ?14",
+                     notes = ?12, evidence_quote = ?13, misconception = ?14, next_validation = ?15, evaluated_at = ?16
+                 WHERE id = ?17",
                 params![
                     req.outcome.to_uppercase(),
                     req.score,
@@ -2612,6 +2620,9 @@ async fn evaluate_session_question(
                     req.hints_used,
                     req.time_spent_sec,
                     req.notes,
+                    req.evidence_quote,
+                    req.misconception,
+                    req.next_validation,
                     now,
                     existing_id
                 ],
@@ -2628,8 +2639,8 @@ async fn evaluate_session_question(
                 "INSERT INTO answer_evaluation
                  (id, session_question_id, outcome, score, practical_rating, problem_solving_rating,
                   depth_rating, communication_rating, memorization_flag, twist_asked, twist_passed,
-                  hints_used, time_spent_sec, notes, evaluated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                  hints_used, time_spent_sec, notes, evidence_quote, misconception, next_validation, evaluated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     new_eval,
                     sq_id,
@@ -2645,6 +2656,9 @@ async fn evaluate_session_question(
                     req.hints_used,
                     req.time_spent_sec,
                     req.notes,
+                    req.evidence_quote,
+                    req.misconception,
+                    req.next_validation,
                     now
                 ],
             )?;
@@ -3252,7 +3266,8 @@ fn compute_full_report(conn: &Connection, session_id: &str) -> AppResult<FullRep
                 t.slug, t.name_en, t.name_ar, sq.snapshot_json,
                 ae.outcome, ae.score, ae.practical_rating, ae.problem_solving_rating,
                 ae.depth_rating, ae.communication_rating, ae.memorization_flag,
-                ae.twist_asked, ae.twist_passed, ae.notes
+                ae.twist_asked, ae.twist_passed, ae.notes,
+                ae.evidence_quote, ae.misconception, ae.next_validation
          FROM session_question sq
          JOIN topic t ON t.id = sq.topic_id
          JOIN answer_evaluation ae ON ae.session_question_id = sq.id
@@ -3260,78 +3275,100 @@ fn compute_full_report(conn: &Connection, session_id: &str) -> AppResult<FullRep
          ORDER BY sq.display_order ASC",
     )?;
 
-    let raw_answers: Vec<(
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        i32,
-        Option<i32>,
-        Option<i32>,
-        Option<i32>,
-        Option<i32>,
-        String,
-        bool,
-        Option<bool>,
-        String,
-    )> = a_stmt
+    struct RawAnswerRow {
+        eval_id: String,
+        question_id: String,
+        topic_slug: String,
+        topic_name_en: String,
+        topic_name_ar: String,
+        snap_json: String,
+        outcome: String,
+        score: i32,
+        practical_rating: Option<i32>,
+        problem_solving_rating: Option<i32>,
+        depth_rating: Option<i32>,
+        communication_rating: Option<i32>,
+        memorization_flag: String,
+        twist_asked: bool,
+        twist_passed: Option<bool>,
+        notes: String,
+        evidence_quote: String,
+        misconception: String,
+        next_validation: String,
+    }
+
+    let raw_answers: Vec<RawAnswerRow> = a_stmt
         .query_map(params![session_id], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-                r.get(9)?,
-                r.get(10)?,
-                r.get(11)?,
-                r.get(12)?,
-                r.get::<_, i32>(13)? != 0,
-                r.get::<_, Option<i32>>(14)?.map(|x| x != 0),
-                r.get(15)?,
-            ))
+            Ok(RawAnswerRow {
+                eval_id: r.get(0)?,
+                question_id: r.get(1)?,
+                topic_slug: r.get(2)?,
+                topic_name_en: r.get(3)?,
+                topic_name_ar: r.get(4)?,
+                snap_json: r.get(5)?,
+                outcome: r.get(6)?,
+                score: r.get(7)?,
+                practical_rating: r.get(8)?,
+                problem_solving_rating: r.get(9)?,
+                depth_rating: r.get(10)?,
+                communication_rating: r.get(11)?,
+                memorization_flag: r.get(12)?,
+                twist_asked: r.get::<_, i32>(13)? != 0,
+                twist_passed: r.get::<_, Option<i32>>(14)?.map(|x| x != 0),
+                notes: r.get(15)?,
+                evidence_quote: r.get(16)?,
+                misconception: r.get(17)?,
+                next_validation: r.get(18)?,
+            })
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut answers = Vec::with_capacity(raw_answers.len());
     for row in raw_answers {
-        let snap: Value = serde_json::from_str(&row.5).unwrap_or(json!({}));
+        let snap: Value = serde_json::from_str(&row.snap_json).unwrap_or(json!({}));
         let mut k_stmt = conn.prepare(
-            "SELECT kp_code FROM answer_knowledge_point_result
-             WHERE answer_evaluation_id = ?1 AND status = 'missed'",
+            "SELECT kp_code, status FROM answer_knowledge_point_result
+             WHERE answer_evaluation_id = ?1",
         )?;
-        let missed: Vec<String> = k_stmt
-            .query_map(params![row.0], |r| r.get(0))?
-            .filter_map(|r| r.ok())
-            .collect();
+        let mut hit_kps = Vec::new();
+        let mut missed = Vec::new();
+        for pair in k_stmt
+            .query_map(params![row.eval_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .flatten()
+        {
+            if pair.1 == "hit" {
+                hit_kps.push(pair.0);
+            } else if pair.1 == "missed" {
+                missed.push(pair.0);
+            }
+        }
 
         answers.push(ScoredAnswerInput {
-            question_id: row.1,
+            question_id: row.question_id,
             question_en: snap["en"]["question"].as_str().unwrap_or("").to_string(),
             question_ar: snap["ar"]["question"].as_str().unwrap_or("").to_string(),
-            topic_slug: row.2,
-            topic_name_en: row.3,
-            topic_name_ar: row.4,
+            topic_slug: row.topic_slug,
+            topic_name_en: row.topic_name_en,
+            topic_name_ar: row.topic_name_ar,
             subtopic_slug: snap["subtopic"].as_str().unwrap_or("general").to_string(),
             level: snap["level"].as_i64().unwrap_or(2) as i32,
-            outcome: row.6,
-            score: row.7,
-            practical_rating: row.8,
-            problem_solving_rating: row.9,
-            depth_rating: row.10,
-            communication_rating: row.11,
-            memorization_flag: row.12,
-            twist_asked: row.13,
-            twist_passed: row.14,
+            outcome: row.outcome,
+            score: row.score,
+            practical_rating: row.practical_rating,
+            problem_solving_rating: row.problem_solving_rating,
+            depth_rating: row.depth_rating,
+            communication_rating: row.communication_rating,
+            memorization_flag: row.memorization_flag,
+            twist_asked: row.twist_asked,
+            twist_passed: row.twist_passed,
+            hit_kps,
             missed_kps: missed,
-            notes: row.15,
+            notes: row.notes,
+            evidence_quote: row.evidence_quote,
+            misconception: row.misconception,
+            next_validation: row.next_validation,
         });
     }
 
@@ -3467,3 +3504,669 @@ fn sanitize_slug(s: &str) -> String {
 #[allow(dead_code)]
 #[derive(Serialize)]
 struct DummyKeep;
+
+
+/* ==========================================================================
+   PHASE 1 P0-A: JOB DESCRIPTION -> INTERVIEW BLUEPRINT + GAP DETECTOR
+   ========================================================================== */
+
+async fn list_blueprints(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Vec<Value>>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let mut stmt = conn.prepare(
+        "SELECT id, title, target_role, raw_jd_text, competencies_json, suggested_plan_json, gaps_json, created_at
+         FROM jd_blueprint
+         WHERE company_id = ?1
+         ORDER BY created_at DESC LIMIT 30",
+    )?;
+    let list: Vec<Value> = stmt
+        .query_map(params![auth.company_id], |r| {
+            let comps: Value = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or(json!([]));
+            let plan: Value = serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or(json!({}));
+            let gaps: Value = serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or(json!([]));
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "title": r.get::<_, String>(1)?,
+                "target_role": r.get::<_, String>(2)?,
+                "raw_jd_text": r.get::<_, String>(3)?,
+                "competencies": comps,
+                "suggested_plan": plan,
+                "gaps": gaps,
+                "created_at": r.get::<_, String>(7)?,
+            }))
+        })?
+        .flatten()
+        .collect();
+    Ok(Json(list))
+}
+
+async fn analyze_jd_blueprint(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Json(req): Json<AnalyzeJdReq>,
+) -> AppResult<Json<Value>> {
+    if req.raw_jd_text.trim().is_empty() {
+        return Err(AppError::Validation("Job description text is required".into()));
+    }
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+
+    let bank = load_all_questions_from_db(&conn, false)?;
+    let analysis = crate::blueprint::analyze_job_description(
+        &req.raw_jd_text,
+        Some(&req.target_role),
+        &bank,
+    );
+
+    let title = if req.title.trim().is_empty() {
+        format!("{} Blueprint", analysis.detected_role.to_uppercase())
+    } else {
+        req.title.trim().to_string()
+    };
+
+    let mut saved_id: Option<String> = None;
+    let now = now_iso();
+    if req.save {
+        let id = new_id();
+        conn.execute(
+            "INSERT INTO jd_blueprint
+             (id, company_id, created_by, title, target_role, raw_jd_text, competencies_json, suggested_plan_json, gaps_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                id,
+                auth.company_id,
+                auth.user_id,
+                title,
+                analysis.detected_role,
+                req.raw_jd_text.trim(),
+                serde_json::to_string(&analysis.competencies)?,
+                serde_json::to_string(&analysis.suggested_plan)?,
+                serde_json::to_string(&analysis.gaps)?,
+                now
+            ],
+        )?;
+        crate::iam::record_audit(
+            &conn,
+            &auth.company_id,
+            Some(&auth.user_id),
+            &auth.name,
+            &auth.role,
+            "BLUEPRINT_CREATED",
+            "jd_blueprint",
+            Some(&id),
+            &format!(
+                "Generated JD blueprint '{}' ({}% bank coverage, {} gap(s))",
+                title,
+                analysis.coverage_score_pct,
+                analysis.gaps.len()
+            ),
+        );
+        saved_id = Some(id);
+    }
+
+    Ok(Json(json!({
+        "id": saved_id,
+        "title": title,
+        "detected_role": analysis.detected_role,
+        "coverage_score_pct": analysis.coverage_score_pct,
+        "competencies": analysis.competencies,
+        "gaps": analysis.gaps,
+        "suggested_plan": analysis.suggested_plan,
+        "created_at": now
+    })))
+}
+
+async fn delete_blueprint(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+    let deleted = conn.execute(
+        "DELETE FROM jd_blueprint WHERE id = ?1 AND company_id = ?2",
+        params![id, auth.company_id],
+    )?;
+    if deleted == 0 {
+        return Err(AppError::NotFound(format!("Blueprint '{id}' not found")));
+    }
+    Ok(Json(json!({ "deleted": id })))
+}
+
+/* ==========================================================================
+   PHASE 1 P0-C: INTERVIEWER CALIBRATION ANALYTICS
+   ========================================================================== */
+
+async fn get_calibration_analytics(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Query(q): Query<AnalyticsQuery>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let allowed_ids: Vec<String> = auth
+        .allowed_companies
+        .iter()
+        .map(|c| c.company_id.clone())
+        .collect();
+
+    let target_ids: Vec<String> = match q.company_id.as_deref().map(|s| s.trim()) {
+        Some(s) if s.eq_ignore_ascii_case("all") => allowed_ids.clone(),
+        Some(cid) if !cid.is_empty() => {
+            if !allowed_ids.iter().any(|x| x == cid) {
+                return Err(AppError::Forbidden("You do not have access to this company".into()));
+            }
+            vec![cid.to_string()]
+        }
+        _ => vec![auth.company_id.clone()],
+    };
+
+    let placeholders = (0..target_ids.len())
+        .map(|i| format!("?{}", i + 1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let params_ref: Vec<&dyn rusqlite::ToSql> = target_ids
+        .iter()
+        .map(|s| s as &dyn rusqlite::ToSql)
+        .collect();
+
+    let mut stmt = conn.prepare(&format!(
+        "SELECT s.interviewer_id, COALESCE(i.display_name, 'Interviewer'),
+                COALESCE(c.name, 'Company'), t.slug, t.name_en,
+                ae.score, ae.memorization_flag, s.id
+         FROM answer_evaluation ae
+         JOIN session_question sq ON sq.id = ae.session_question_id
+         JOIN interview_session s ON s.id = sq.session_id
+         JOIN topic t ON t.id = sq.topic_id
+         LEFT JOIN interviewer i ON i.id = s.interviewer_id
+         LEFT JOIN company c ON c.id = s.company_id
+         WHERE s.company_id IN ({placeholders}) AND UPPER(ae.outcome) != 'NO_ANSWER'"
+    ))?;
+
+    struct EvalSample {
+        iv_id: String,
+        iv_name: String,
+        co_name: String,
+        topic_slug: String,
+        topic_name: String,
+        score: f64,
+        memo_flagged: bool,
+        session_id: String,
+    }
+
+    let samples: Vec<EvalSample> = stmt
+        .query_map(params_ref.as_slice(), |r| {
+            let memo: String = r.get(6)?;
+            Ok(EvalSample {
+                iv_id: r.get(0)?,
+                iv_name: r.get(1)?,
+                co_name: r.get(2)?,
+                topic_slug: r.get(3)?,
+                topic_name: r.get(4)?,
+                score: r.get::<_, i32>(5)? as f64,
+                memo_flagged: memo != "none" && !memo.is_empty(),
+                session_id: r.get(7)?,
+            })
+        })?
+        .flatten()
+        .collect();
+
+    let overall_mean = if samples.is_empty() {
+        0.0
+    } else {
+        samples.iter().map(|s| s.score).sum::<f64>() / samples.len() as f64
+    };
+
+    // Group by interviewer
+    let mut by_iv: BTreeMap<String, (String, String, Vec<f64>, std::collections::HashSet<String>, usize)> =
+        BTreeMap::new();
+    // Group by topic -> interviewer -> scores
+    let mut by_topic: BTreeMap<String, (String, BTreeMap<String, Vec<f64>>)> = BTreeMap::new();
+
+    for s in &samples {
+        let entry = by_iv
+            .entry(s.iv_id.clone())
+            .or_insert_with(|| (s.iv_name.clone(), s.co_name.clone(), Vec::new(), std::collections::HashSet::new(), 0));
+        entry.2.push(s.score);
+        entry.3.insert(s.session_id.clone());
+        if s.memo_flagged {
+            entry.4 += 1;
+        }
+
+        let t_entry = by_topic
+            .entry(s.topic_slug.clone())
+            .or_insert_with(|| (s.topic_name.clone(), BTreeMap::new()));
+        t_entry.1.entry(s.iv_name.clone()).or_default().push(s.score);
+    }
+
+    let mut interviewers = Vec::new();
+    for (iv_id, (name, co_name, scores, sessions, memo_cnt)) in by_iv {
+        let n = scores.len() as f64;
+        let mean = scores.iter().sum::<f64>() / n;
+        let var = scores.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n;
+        let std_dev = var.sqrt();
+        let delta = mean - overall_mean;
+        let tendency = if scores.len() < 2 {
+            "Insufficient Data"
+        } else if delta <= -0.45 {
+            "Strict"
+        } else if delta >= 0.45 {
+            "Lenient"
+        } else {
+            "Balanced"
+        };
+        interviewers.push(json!({
+            "interviewer_id": iv_id,
+            "interviewer_name": name,
+            "company_name": co_name,
+            "sessions_count": sessions.len(),
+            "evaluated_count": scores.len(),
+            "mean_score": (mean * 100.0).round() / 100.0,
+            "std_dev": (std_dev * 100.0).round() / 100.0,
+            "delta_from_mean": (delta * 100.0).round() / 100.0,
+            "tendency": tendency,
+            "memorization_catches": memo_cnt
+        }));
+    }
+
+    let mut topic_consistency = Vec::new();
+    for (slug, (tname, iv_map)) in by_topic {
+        let means: Vec<(String, f64)> = iv_map
+            .into_iter()
+            .map(|(iv, sc)| {
+                let m = sc.iter().sum::<f64>() / sc.len() as f64;
+                (iv, (m * 100.0).round() / 100.0)
+            })
+            .collect();
+        let min_m = means.iter().map(|x| x.1).fold(f64::INFINITY, f64::min);
+        let max_m = means.iter().map(|x| x.1).fold(f64::NEG_INFINITY, f64::max);
+        let spread = if means.len() >= 2 {
+            ((max_m - min_m) * 100.0).round() / 100.0
+        } else {
+            0.0
+        };
+        topic_consistency.push(json!({
+            "topic_slug": slug,
+            "topic_name": tname,
+            "interviewer_count": means.len(),
+            "spread": spread,
+            "needs_calibration": spread >= 1.0,
+            "breakdown": means.into_iter().map(|(iv, m)| json!({"interviewer": iv, "mean": m})).collect::<Vec<_>>()
+        }));
+    }
+
+    Ok(Json(json!({
+        "company_mean": (overall_mean * 100.0).round() / 100.0,
+        "total_evaluated_answers": samples.len(),
+        "interviewers": interviewers,
+        "topic_consistency": topic_consistency,
+        "guidance": "Calibration metrics are designed for rubric alignment and coaching—never to penalize interviewers. Differences may reflect candidate cohorts as well as scoring strictness."
+    })))
+}
+
+/* ==========================================================================
+   PHASE 1 P0-D: MULTI-INTERVIEWER PANEL & BLIND HIRING DEBRIEF
+   ========================================================================== */
+
+async fn list_panels(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Vec<Value>>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.candidate_id, c.display_name, p.title, p.target_role, p.status,
+                p.final_decision, p.created_at,
+                (SELECT COUNT(*) FROM panel_assignment pa WHERE pa.panel_id = p.id),
+                (SELECT COUNT(*) FROM panel_assignment pa WHERE pa.panel_id = p.id AND pa.status = 'submitted')
+         FROM panel_interview p
+         JOIN candidate c ON c.id = p.candidate_id
+         WHERE p.company_id = ?1
+         ORDER BY p.created_at DESC",
+    )?;
+    let list: Vec<Value> = stmt
+        .query_map(params![auth.company_id], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "candidate_id": r.get::<_, String>(1)?,
+                "candidate_name": r.get::<_, String>(2)?,
+                "title": r.get::<_, String>(3)?,
+                "target_role": r.get::<_, String>(4)?,
+                "status": r.get::<_, String>(5)?,
+                "final_decision": r.get::<_, String>(6)?,
+                "created_at": r.get::<_, String>(7)?,
+                "panelist_count": r.get::<_, i64>(8)?,
+                "submitted_count": r.get::<_, i64>(9)?,
+            }))
+        })?
+        .flatten()
+        .collect();
+    Ok(Json(list))
+}
+
+async fn create_panel(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Json(req): Json<CreatePanelReq>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+
+    if req.title.trim().is_empty() || req.assignments.is_empty() {
+        return Err(AppError::Validation("Panel title and at least one assigned interviewer are required".into()));
+    }
+    let cand_ok: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM candidate WHERE id = ?1 AND company_id = ?2",
+        params![req.candidate_id, auth.company_id],
+        |r| r.get(0),
+    )?;
+    if cand_ok == 0 {
+        return Err(AppError::NotFound("Candidate not found in this company".into()));
+    }
+
+    let panel_id = new_id();
+    let now = now_iso();
+    conn.execute(
+        "INSERT INTO panel_interview (id, company_id, candidate_id, title, target_role, status, created_by, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7)",
+        params![
+            panel_id,
+            auth.company_id,
+            req.candidate_id,
+            req.title.trim(),
+            req.target_role.trim().to_lowercase(),
+            auth.user_id,
+            now
+        ],
+    )?;
+
+    for a in &req.assignments {
+        conn.execute(
+            "INSERT OR IGNORE INTO panel_assignment (id, panel_id, interviewer_id, focus_area, topic_slugs_json, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'pending')",
+            params![
+                new_id(),
+                panel_id,
+                a.interviewer_id,
+                a.focus_area.trim(),
+                serde_json::to_string(&a.topic_slugs)?
+            ],
+        )?;
+    }
+
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "PANEL_CREATED",
+        "panel_interview",
+        Some(&panel_id),
+        &format!("Created panel '{}' with {} interviewer(s)", req.title.trim(), req.assignments.len()),
+    );
+
+    build_panel_detail_json(&conn, &panel_id, &auth)
+}
+
+async fn get_panel_detail(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Path(panel_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    build_panel_detail_json(&conn, &panel_id, &auth)
+}
+
+fn build_panel_detail_json(
+    conn: &Connection,
+    panel_id: &str,
+    auth: &crate::iam::AuthUser,
+) -> AppResult<Json<Value>> {
+    let panel = conn
+        .query_row(
+            "SELECT p.id, p.candidate_id, c.display_name, p.title, p.target_role, p.status,
+                    p.final_decision, p.final_summary, p.created_at, p.closed_at
+             FROM panel_interview p
+             JOIN candidate c ON c.id = p.candidate_id
+             WHERE p.id = ?1 AND p.company_id = ?2",
+            params![panel_id, auth.company_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, Option<String>>(9)?,
+                ))
+            },
+        )
+        .map_err(|_| AppError::NotFound(format!("Panel '{panel_id}' not found")))?;
+
+    let mut stmt = conn.prepare(
+        "SELECT pa.id, pa.interviewer_id, COALESCE(i.display_name, 'Interviewer'),
+                pa.focus_area, pa.topic_slugs_json, pa.session_id, pa.status,
+                pa.score_summary, pa.recommendation, pa.rationale, pa.submitted_at
+         FROM panel_assignment pa
+         LEFT JOIN interviewer i ON i.id = pa.interviewer_id
+         WHERE pa.panel_id = ?1
+         ORDER BY pa.id ASC",
+    )?;
+
+    struct AssignRow {
+        id: String,
+        interviewer_id: String,
+        interviewer_name: String,
+        focus_area: String,
+        topic_slugs: Vec<String>,
+        session_id: Option<String>,
+        status: String,
+        score_summary: Option<f64>,
+        recommendation: String,
+        rationale: String,
+        submitted_at: Option<String>,
+    }
+
+    let rows: Vec<AssignRow> = stmt
+        .query_map(params![panel_id], |r| {
+            let tj: String = r.get(4)?;
+            Ok(AssignRow {
+                id: r.get(0)?,
+                interviewer_id: r.get(1)?,
+                interviewer_name: r.get(2)?,
+                focus_area: r.get(3)?,
+                topic_slugs: serde_json::from_str(&tj).unwrap_or_default(),
+                session_id: r.get(5)?,
+                status: r.get(6)?,
+                score_summary: r.get(7)?,
+                recommendation: r.get(8)?,
+                rationale: r.get(9)?,
+                submitted_at: r.get(10)?,
+            })
+        })?
+        .flatten()
+        .collect();
+
+    // Server-side Blindness Rule:
+    // If the signed-in user is assigned to this panel and has NOT submitted yet, mask other panelists' evaluations!
+    let my_assignment = rows.iter().find(|r| r.interviewer_id == auth.user_id);
+    let viewer_must_be_blind = panel.5 == "open"
+        && my_assignment
+            .map(|m| m.status != "submitted")
+            .unwrap_or(false);
+
+    let mut submitted_scores = Vec::new();
+    let assignments_json: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let is_mine = r.interviewer_id == auth.user_id;
+            let masked = viewer_must_be_blind && !is_mine && r.status == "submitted";
+            if !masked {
+                if let Some(sc) = r.score_summary {
+                    submitted_scores.push(sc);
+                }
+            }
+            json!({
+                "id": r.id,
+                "interviewer_id": r.interviewer_id,
+                "interviewer_name": r.interviewer_name,
+                "focus_area": r.focus_area,
+                "topic_slugs": r.topic_slugs,
+                "session_id": r.session_id,
+                "status": r.status,
+                "is_mine": is_mine,
+                "masked": masked,
+                "score_summary": if masked { None } else { r.score_summary },
+                "recommendation": if masked { "HIDDEN_UNTIL_YOU_SUBMIT".to_string() } else { r.recommendation.clone() },
+                "rationale": if masked { "Blind evaluation active: submit your independent assessment to reveal peer feedback.".to_string() } else { r.rationale.clone() },
+                "submitted_at": r.submitted_at,
+            })
+        })
+        .collect();
+
+    let consensus_avg = if submitted_scores.is_empty() || viewer_must_be_blind {
+        None
+    } else {
+        Some(((submitted_scores.iter().sum::<f64>() / submitted_scores.len() as f64) * 100.0).round() / 100.0)
+    };
+
+    Ok(Json(json!({
+        "panel": {
+            "id": panel.0,
+            "candidate_id": panel.1,
+            "candidate_name": panel.2,
+            "title": panel.3,
+            "target_role": panel.4,
+            "status": panel.5,
+            "final_decision": panel.6,
+            "final_summary": panel.7,
+            "created_at": panel.8,
+            "closed_at": panel.9,
+        },
+        "blind_active": viewer_must_be_blind,
+        "consensus_avg_score": consensus_avg,
+        "assignments": assignments_json
+    })))
+}
+
+async fn submit_panel_evaluation(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Path(panel_id): Path<String>,
+    Json(req): Json<SubmitPanelEvalReq>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+
+    if !(1.0..=6.0).contains(&req.score_summary) {
+        return Err(AppError::Validation("Panel score summary must be between 1.0 and 6.0".into()));
+    }
+    if req.recommendation.trim().is_empty() || req.rationale.trim().is_empty() {
+        return Err(AppError::Validation("Recommendation and written rationale are required".into()));
+    }
+
+    let now = now_iso();
+    let changed = conn.execute(
+        "UPDATE panel_assignment
+         SET status = 'submitted', score_summary = ?1, recommendation = ?2, rationale = ?3,
+             session_id = COALESCE(?4, session_id), submitted_at = ?5
+         WHERE panel_id = ?6 AND interviewer_id = ?7
+           AND panel_id IN (SELECT id FROM panel_interview WHERE company_id = ?8)",
+        params![
+            req.score_summary,
+            req.recommendation.trim().to_uppercase(),
+            req.rationale.trim(),
+            req.session_id,
+            now,
+            panel_id,
+            auth.user_id,
+            auth.company_id
+        ],
+    )?;
+    if changed == 0 {
+        return Err(AppError::Forbidden("You are not assigned to this interview panel".into()));
+    }
+
+    // If all panelists have submitted, advance panel to 'debrief'
+    let pending: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM panel_assignment WHERE panel_id = ?1 AND status != 'submitted'",
+        params![panel_id],
+        |r| r.get(0),
+    )?;
+    if pending == 0 {
+        conn.execute(
+            "UPDATE panel_interview SET status = 'debrief' WHERE id = ?1 AND status = 'open'",
+            params![panel_id],
+        )?;
+    }
+
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "PANEL_SUBMITTED",
+        "panel_interview",
+        Some(&panel_id),
+        &format!("Submitted independent scorecard ({:.2}/6, {})", req.score_summary, req.recommendation.trim().to_uppercase()),
+    );
+
+    build_panel_detail_json(&conn, &panel_id, &auth)
+}
+
+async fn close_panel(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Path(panel_id): Path<String>,
+    Json(req): Json<ClosePanelReq>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+
+    if req.final_decision.trim().is_empty() || req.final_summary.trim().is_empty() {
+        return Err(AppError::Validation("Final decision and hiring debrief summary are required".into()));
+    }
+    let now = now_iso();
+    let changed = conn.execute(
+        "UPDATE panel_interview
+         SET status = 'closed', final_decision = ?1, final_summary = ?2, closed_at = ?3
+         WHERE id = ?4 AND company_id = ?5",
+        params![
+            req.final_decision.trim().to_uppercase(),
+            req.final_summary.trim(),
+            now,
+            panel_id,
+            auth.company_id
+        ],
+    )?;
+    if changed == 0 {
+        return Err(AppError::NotFound(format!("Panel '{panel_id}' not found")));
+    }
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "PANEL_CLOSED",
+        "panel_interview",
+        Some(&panel_id),
+        &format!("Final Hiring Debrief decision: {}", req.final_decision.trim().to_uppercase()),
+    );
+    build_panel_detail_json(&conn, &panel_id, &auth)
+}
