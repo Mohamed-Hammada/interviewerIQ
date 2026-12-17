@@ -1075,6 +1075,26 @@ async function renderStartInterview() {
           </div>
         </div>
 
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:10px;">
+          <div class="form-group">
+            <label class="form-label">${ar ? "نمط المقابلة (Interview Mode)" : "Interview Mode"}</label>
+            <select class="select" id="interviewModeSelect">
+              <option value="combined">Combined (Theory + Coding + Behavioral)</option>
+              <option value="theory">Theory & Architecture Deep-Dive</option>
+              <option value="coding">Coding & Debugging Focus</option>
+              <option value="behavioral">Behavioral & Leadership</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">${ar ? "موعد المقابلة (اختياري)" : "Scheduled Time (Optional)"}</label>
+            <input type="datetime-local" class="input" id="scheduledAtInput" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">${ar ? "رابط الاجتماع (اختياري)" : "Meeting Link (Optional)"}</label>
+            <input class="input" id="meetingLinkInput" placeholder="https://meet.google.com/..." />
+          </div>
+        </div>
+
         <label class="form-label" style="margin-top:4px;display:block;">${ar ? "1. اختر قالب الدور (يحدد التصنيفات المقترحة تلقائياً)" : "1. Role Preset (Pre-selects recommended categories)"}</label>
         <div class="role-cards" id="roleCards">${roleCardsHtml}</div>
 
@@ -1197,6 +1217,9 @@ async function renderStartInterview() {
           template_slug: selectedTplSlug,
           ui_lang: state.langMode,
           time_budget_min: Number(document.getElementById("budgetInput").value || 60),
+          interview_mode: document.getElementById("interviewModeSelect")?.value || "combined",
+          scheduled_at: document.getElementById("scheduledAtInput")?.value || null,
+          meeting_link: document.getElementById("meetingLinkInput")?.value?.trim() || "",
           topics: chosenTopics,
           sample_question_ids: sampleQuestionIds,
         }),
@@ -1558,6 +1581,7 @@ function paintFocusCockpit() {
         <strong style="font-size:13px;color:var(--text-secondary);white-space:nowrap;">${ar ? "ملاحظة:" : "Note:"}</strong>
         <input class="zen-note-input" id="evalNotesBox" value="${esc(ed.notes)}" placeholder="${ar ? "اكتب دليلاً سريعاً (يُحفظ تلقائياً)..." : "Type quick evidence note (autosaves)..."}" />
         <button type="button" class="btn btn-sm btn-ghost" style="white-space:nowrap;font-size:11.5px;" onclick="toggleStructuredEvidenceBox()">🔬 ${ar ? "+ أدلة" : "+ Evidence"}</button>
+        <button type="button" class="btn btn-sm btn-ghost" style="white-space:nowrap;font-size:11.5px;color:var(--accent);" onclick="openCockpitAiAssistModal()">🤖 ${ar ? "مساعد AI" : "AI Assist"}</button>
         <span style="font-size:11.5px;color:var(--text-muted);white-space:nowrap;" id="autosaveStatus">${curSq.evaluation ? (ar ? "محفوظ ✓" : "Saved ✓") : ""}</span>
       </div>
       <div id="structuredEvidenceWrap" class="${ed.evidence_quote || ed.misconception || ed.next_validation ? "" : "hidden"}" style="margin-top:8px;padding:10px 12px;background:var(--bg-elevated);border:1px solid var(--border-subtle);border-radius:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;">
@@ -2074,6 +2098,12 @@ async function renderInterviewsWorkspace(params = {}) {
         <button class="seg-btn ${state.interviewsTab === "panels" ? "active" : ""}" onclick="switchInterviewsTab('panels')">
           👥 ${ar ? "لجان المقابلات (Panels)" : "Panels & Blind Debrief"}
         </button>
+        <button class="seg-btn ${state.interviewsTab === "positions" ? "active" : ""}" onclick="switchInterviewsTab('positions')">
+          💼 ${ar ? "الوظائف المفتوحة" : "Positions"}
+        </button>
+        <button class="seg-btn ${state.interviewsTab === "compare" ? "active" : ""}" onclick="switchInterviewsTab('compare')">
+          📊 ${ar ? "مقارنة المرشحين" : "Compare"}
+        </button>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         ${can("candidates:write") ? `<button class="btn btn-sm" onclick="openCandidateEditorModal(null)">+ ${ar ? "مرشح جديد" : "Add Candidate"}</button>` : ""}
@@ -2088,6 +2118,10 @@ async function renderInterviewsWorkspace(params = {}) {
     await renderCandidatesMasterDetail(candidates, sessions);
   } else if (state.interviewsTab === "panels") {
     await renderPanelsWorkspace();
+  } else if (state.interviewsTab === "positions") {
+    await renderPositionsWorkspace();
+  } else if (state.interviewsTab === "compare") {
+    await renderCandidateComparisonWorkspace();
   } else {
     await renderReportDetailPane(sessions, state.selectedReportSessionId);
   }
@@ -2791,14 +2825,19 @@ async function renderSettingsScreen() {
   const tab = state.settingsTab || "thresholds";
 
   const tabBar = `
-    <div style="display:flex;gap:8px;margin-bottom:18px;border-bottom:1px solid var(--border-subtle);padding-bottom:10px;">
+    <div style="display:flex;gap:8px;margin-bottom:18px;border-bottom:1px solid var(--border-subtle);padding-bottom:10px;flex-wrap:wrap;">
       <button class="btn ${tab === "thresholds" ? "btn-primary" : "btn-secondary"}" onclick="switchSettingsTab('thresholds')">⚙ ${ar ? "معايير التقييم" : "Scoring Thresholds"}</button>
       <button class="btn ${tab === "iam" ? "btn-primary" : "btn-secondary"}" onclick="switchSettingsTab('iam')">🔐 ${ar ? "إدارة الهوية والصلاحيات (IAM)" : "IAM · Users, Roles & Audit"}</button>
+      <button class="btn ${tab === "ai" ? "btn-primary" : "btn-secondary"}" onclick="switchSettingsTab('ai')">🤖 ${ar ? "مزود الذكاء الاصطناعي (AI)" : "AI Provider (BYOM)"}</button>
     </div>
   `;
 
   if (tab === "iam") {
     await renderIamConsole(box, tabBar, ar);
+    return;
+  }
+  if (tab === "ai") {
+    await renderAiSettingsView(box, tabBar, ar);
     return;
   }
 
@@ -4187,3 +4226,399 @@ window.openCreatePanelModal = async function () {
     }
   });
 };
+
+
+/* ==========================================================================
+   V6: CONFIGURABLE AI PROVIDER SETTINGS (BYOM), AI COCKPIT ASSIST, POSITIONS & COMPARE
+   ========================================================================== */
+async function renderAiSettingsView(box, tabBar, ar) {
+  const cfg = await api("/api/ai/config");
+  const canEdit = can("settings:manage");
+
+  box.innerHTML = `
+    ${tabBar}
+    <div class="panel" style="max-width:780px;">
+      <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <h3 class="panel-title">🤖 ${ar ? "مزود الذكاء الاصطناعي القابل للتخصيص (BYOM)" : "Configurable AI Provider (Bring Your Own Model)"}</h3>
+          <div style="font-size:12.5px;color:var(--text-secondary);margin-top:3px;">
+            AI assists with contextual EN/AR follow-up probes, answer drafts, and Resume+JD analysis — always Human-in-the-Loop and strictly isolated from deterministic scores.
+          </div>
+        </div>
+        <span class="badge ${cfg.enabled ? "badge-emerald" : "badge-amber"}">${cfg.enabled ? `ACTIVE · ${esc(cfg.provider.toUpperCase())}` : "DISABLED (OFFLINE)"}</span>
+      </div>
+
+      <div class="grid-2" style="margin-top:14px;">
+        <div class="form-group">
+          <label class="form-label">AI Provider</label>
+          <select class="select" id="aiProvSel" ${canEdit ? "" : "disabled"} onchange="applyAiProviderPreset(this.value)">
+            <option value="disabled" ${cfg.provider === "disabled" ? "selected" : ""}>Disabled (100% Offline Deterministic)</option>
+            <option value="ollama" ${cfg.provider === "ollama" ? "selected" : ""}>Ollama (Local Free LLM · 127.0.0.1:11434)</option>
+            <option value="openai" ${cfg.provider === "openai" ? "selected" : ""}>OpenAI-Compatible (OpenAI / Groq / LM Studio / vLLM)</option>
+            <option value="gemini" ${cfg.provider === "gemini" ? "selected" : ""}>Google Gemini REST API</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Model Name</label>
+          <input class="input" id="aiModelInp" value="${esc(cfg.model)}" ${canEdit ? "" : "disabled"} placeholder="e.g. llama3.1 / gpt-4o-mini / gemini-2.5-flash" />
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label">Base URL</label>
+          <input class="input" id="aiBaseUrlInp" value="${esc(cfg.base_url)}" ${canEdit ? "" : "disabled"} placeholder="http://127.0.0.1:11434" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">API Key ${cfg.api_key_set ? `(Saved: ${esc(cfg.api_key_masked)})` : "(Not required for local Ollama)"}</label>
+          <input class="input" id="aiApiKeyInp" type="password" ${canEdit ? "" : "disabled"} placeholder="${cfg.api_key_set ? "Leave blank to keep saved key" : "Optional API key..."}" />
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label">Temperature (0.0 – 1.0)</label>
+          <input class="input" id="aiTempInp" type="number" step="0.1" min="0" max="1" value="${cfg.temperature}" ${canEdit ? "" : "disabled"} />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Request Timeout (Seconds)</label>
+          <input class="input" id="aiTimeoutInp" type="number" min="5" max="120" value="${cfg.timeout_sec}" ${canEdit ? "" : "disabled"} />
+        </div>
+      </div>
+
+      ${canEdit
+        ? `<div style="display:flex;gap:8px;align-items:center;margin-top:8px;">
+            <button class="btn btn-primary" onclick="saveAiProviderSettings()">✓ Save AI Configuration</button>
+            <button class="btn btn-secondary" onclick="runAiConnectionTest()">🔌 Test Connection</button>
+          </div>`
+        : `<span class="badge badge-amber">Read-Only (${esc(state.user?.role || "")})</span>`}
+      <div id="aiTestResultBox" style="margin-top:12px;"></div>
+    </div>
+  `;
+}
+
+window.applyAiProviderPreset = function (prov) {
+  const urlEl = document.getElementById("aiBaseUrlInp");
+  const modEl = document.getElementById("aiModelInp");
+  if (!urlEl || !modEl) return;
+  if (prov === "ollama") {
+    urlEl.value = "http://127.0.0.1:11434";
+    modEl.value = "llama3.1";
+  } else if (prov === "openai") {
+    urlEl.value = "https://api.openai.com/v1";
+    modEl.value = "gpt-4o-mini";
+  } else if (prov === "gemini") {
+    urlEl.value = "https://generativelanguage.googleapis.com";
+    modEl.value = "gemini-2.5-flash";
+  }
+};
+
+window.saveAiProviderSettings = async function () {
+  try {
+    await api("/api/ai/config", {
+      method: "PUT",
+      body: JSON.stringify({
+        provider: document.getElementById("aiProvSel").value,
+        base_url: document.getElementById("aiBaseUrlInp").value.trim(),
+        model: document.getElementById("aiModelInp").value.trim(),
+        api_key: document.getElementById("aiApiKeyInp").value.trim(),
+        temperature: Number(document.getElementById("aiTempInp").value || 0.2),
+        timeout_sec: Number(document.getElementById("aiTimeoutInp").value || 25),
+      }),
+    });
+    toast("AI Provider configuration saved ✓");
+    renderSettingsScreen();
+  } catch (err) {
+    toast(err.message);
+  }
+};
+
+window.runAiConnectionTest = async function () {
+  const out = document.getElementById("aiTestResultBox");
+  if (out) out.innerHTML = `<div style="font-size:12.5px;color:var(--text-secondary);">Testing AI provider connection...</div>`;
+  try {
+    const res = await api("/api/ai/test", { method: "POST" });
+    if (out) out.innerHTML = `<div class="alert-banner" style="border-color:var(--emerald);">✓ Connected to <strong>${esc(res.provider)}</strong> (${esc(res.model)})</div>`;
+  } catch (err) {
+    if (out) out.innerHTML = `<div class="alert-box alert-danger">✗ ${esc(err.message)}</div>`;
+  }
+};
+
+window.openCockpitAiAssistModal = async function () {
+  if (!state.sessionDetail) return;
+  syncDraftFromDom();
+  const curSq = state.sessionDetail.questions[state.activeSqIndex];
+  if (!curSq) return;
+  const q = curSq.snapshot;
+  const cfg = await api("/api/ai/config").catch(() => ({ enabled: false, provider: "disabled" }));
+
+  const disabledNotice = !cfg.enabled
+    ? `<div class="alert-box alert-danger" style="margin-bottom:12px;">
+        AI Provider is currently <strong>disabled</strong>. InterviewerIQ never fakes AI with hardcoded rules.
+        <button class="btn btn-sm btn-secondary" style="margin-inline-start:8px;" onclick="closeModal(); state.settingsTab='ai'; navigate('settings');">Configure Local Ollama / Cloud AI →</button>
+      </div>`
+    : `<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Provider: <strong>${esc(cfg.provider.toUpperCase())}</strong> (${esc(cfg.model)}) · Human-in-the-Loop (deterministic score unchanged)</div>`;
+
+  openModal(
+    "🤖 AI Interviewer Assistant (Human-in-the-Loop)",
+    `
+    ${disabledNotice}
+    <div class="form-group">
+      <label class="form-label">Candidate Answer Summary / Notes</label>
+      <textarea class="textarea" id="aiCandAnsInp" rows="3" placeholder="Paste or summarize what the candidate said...">${esc(state.evalDraft?.notes || state.evalDraft?.evidence_quote || "")}</textarea>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <button class="btn btn-primary btn-sm" ${cfg.enabled ? "" : "disabled"} onclick="runCockpitAiFollowup()">⚡ Generate Contextual Follow-Up (EN + AR)</button>
+      <button class="btn btn-secondary btn-sm" ${cfg.enabled ? "" : "disabled"} onclick="runCockpitAiEvalDraft()">🔬 Draft Multi-Dimensional Evidence Analysis</button>
+    </div>
+    <div id="aiCockpitOutput"></div>
+    `
+  );
+  window._aiCtxQ = q;
+};
+
+window.runCockpitAiFollowup = async function () {
+  const out = document.getElementById("aiCockpitOutput");
+  const q = window._aiCtxQ;
+  if (out) out.innerHTML = `<div style="font-size:13px;color:var(--text-secondary);">Generating targeted follow-up probe...</div>`;
+  try {
+    const res = await api("/api/ai/followup", {
+      method: "POST",
+      body: JSON.stringify({
+        question_en: q.en?.question || "",
+        question_ar: q.ar?.question || "",
+        candidate_answer: document.getElementById("aiCandAnsInp").value,
+        topic: q.topic || "",
+        level: q.level || 3,
+      }),
+    });
+    const r = res.result || {};
+    out.innerHTML = `
+      <div class="lang-box" style="border-inline-start:3px solid var(--accent);">
+        <div style="font-size:11px;font-weight:800;color:var(--accent);margin-bottom:4px;">AI FOLLOW-UP PROBE (${esc(res.provider)} · ${esc(res.model)})</div>
+        <p style="margin:4px 0;"><strong>EN:</strong> ${esc(r.followup_en || "")}</p>
+        <p dir="rtl" style="margin:4px 0;"><strong>AR:</strong> ${esc(r.followup_ar || "")}</p>
+        ${r.memorization_signal ? `<div style="font-size:12px;color:var(--amber);margin-top:6px;">⚑ Memorization Signal: ${esc(r.memorization_signal)}</div>` : ""}
+      </div>`;
+  } catch (err) {
+    out.innerHTML = `<div class="alert-box alert-danger">${esc(err.message)}</div>`;
+  }
+};
+
+window.runCockpitAiEvalDraft = async function () {
+  const out = document.getElementById("aiCockpitOutput");
+  const q = window._aiCtxQ;
+  if (out) out.innerHTML = `<div style="font-size:13px;color:var(--text-secondary);">Drafting multi-dimensional analysis...</div>`;
+  try {
+    const res = await api("/api/ai/evaluate-draft", {
+      method: "POST",
+      body: JSON.stringify({
+        question_en: q.en?.question || "",
+        expected_answer_en: q.en?.expected_answer || "",
+        candidate_answer: document.getElementById("aiCandAnsInp").value,
+        knowledge_points: (q.knowledge_points || []).map((k) => k.label_en || k.code),
+      }),
+    });
+    const d = res.draft || {};
+    window._lastAiDraft = d;
+    out.innerHTML = `
+      <div class="lang-box" style="border-inline-start:3px solid var(--emerald);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <strong style="font-size:12px;color:var(--emerald);">AI EVALUATION DRAFT (Human Approval Required)</strong>
+          <span class="badge badge-accent">Suggested: ${esc(d.suggested_score_1_to_6 || "—")} / 6</span>
+        </div>
+        <div style="font-size:12.5px;margin-bottom:6px;"><strong>Evidence:</strong> ${esc(d.evidence_summary || "")}</div>
+        ${d.misconception ? `<div style="font-size:12.5px;color:var(--rose);margin-bottom:4px;"><strong>⚠ Misconception:</strong> ${esc(d.misconception)}</div>` : ""}
+        ${d.next_validation_probe ? `<div style="font-size:12.5px;color:var(--accent);margin-bottom:8px;"><strong>→ Next Probe:</strong> ${esc(d.next_validation_probe)}</div>` : ""}
+        <button class="btn btn-sm btn-primary" onclick="applyAiDraftToEvidence()">✓ Copy Draft into Evidence Fields</button>
+      </div>`;
+  } catch (err) {
+    out.innerHTML = `<div class="alert-box alert-danger">${esc(err.message)}</div>`;
+  }
+};
+
+window.applyAiDraftToEvidence = function () {
+  const d = window._lastAiDraft;
+  if (!d || !state.evalDraft) return;
+  state.evalDraft.evidence_quote = d.evidence_summary || state.evalDraft.evidence_quote;
+  state.evalDraft.misconception = d.misconception || state.evalDraft.misconception;
+  state.evalDraft.next_validation = d.next_validation_probe || state.evalDraft.next_validation;
+  closeModal();
+  paintFocusCockpit();
+  toast("AI draft copied to Evidence fields (review & set your score) ✓");
+};
+
+/* ---------- JOB POSITIONS WORKSPACE ---------- */
+async function renderPositionsWorkspace() {
+  const wrap = document.getElementById("interviewsBody");
+  const positions = await api("/api/positions");
+
+  const rows = positions
+    .map(
+      (p) => `
+      <tr>
+        <td><strong>${esc(p.title)}</strong><div style="font-size:11.5px;color:var(--text-muted);">${esc(p.department)}</div></td>
+        <td><span class="badge badge-accent">${esc(p.target_role.toUpperCase())}</span></td>
+        <td><span class="badge ${p.status === "open" ? "badge-emerald" : "badge-amber"}">${esc(p.status.toUpperCase())}</span></td>
+        <td>${p.candidate_count}</td>
+        <td>
+          <div style="display:flex;gap:6px;">
+            ${p.jd_text ? `<button class="btn btn-sm btn-secondary" onclick='openPositionBlueprint(${JSON.stringify(p.title).replace(/'/g, "&#39;")}, ${JSON.stringify(p.jd_text).replace(/'/g, "&#39;")})'>📄 Blueprint</button>` : ""}
+            ${can("candidates:delete") ? `<button class="btn btn-sm btn-ghost" onclick="deletePositionById('${esc(p.id)}')">🗑</button>` : ""}
+          </div>
+        </td>
+      </tr>`
+    )
+    .join("");
+
+  wrap.innerHTML = `
+    <div class="panel">
+      <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <h3 class="panel-title">💼 Open Job Positions (${positions.length})</h3>
+          <div style="font-size:12px;color:var(--text-muted);">Link Job Descriptions, Interview Blueprints, and candidates per role.</div>
+        </div>
+        ${can("candidates:write") ? `<button class="btn btn-primary btn-sm" onclick="openCreatePositionModal()">+ New Position</button>` : ""}
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="data-table">
+          <thead><tr><th>Position</th><th>Target Level</th><th>Status</th><th>Candidates</th><th>Actions</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="5" style="color:var(--text-muted);">No job positions yet. Create one to link JD Blueprints & candidates.</td></tr>`}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+window.openCreatePositionModal = function () {
+  openModal(
+    "💼 Create Job Position",
+    `
+    <div class="grid-2">
+      <div class="form-group">
+        <label class="form-label">Position Title</label>
+        <input class="input" id="posTitleInp" placeholder="e.g. Senior Java Payments Engineer" />
+      </div>
+      <div class="form-group">
+        <label class="form-label">Department</label>
+        <input class="input" id="posDeptInp" value="Core Banking & Payments" />
+      </div>
+    </div>
+    <div class="form-group">
+      <label class="form-label">Target Role</label>
+      <select class="select" id="posRoleSel">
+        <option value="senior">Senior</option>
+        <option value="lead">Tech Lead</option>
+        <option value="architect">Architect</option>
+        <option value="backend">Mid / Backend</option>
+        <option value="junior">Junior</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label class="form-label">Job Description (Optional)</label>
+      <textarea class="textarea" id="posJdInp" rows="4" placeholder="Paste JD requirements for instant Blueprint generation..."></textarea>
+    </div>
+    <button class="btn btn-primary" id="posCreateSubmit">Create Position</button>
+    `
+  );
+  document.getElementById("posCreateSubmit").addEventListener("click", async () => {
+    try {
+      await api("/api/positions", {
+        method: "POST",
+        body: JSON.stringify({
+          title: document.getElementById("posTitleInp").value.trim(),
+          department: document.getElementById("posDeptInp").value.trim(),
+          target_role: document.getElementById("posRoleSel").value,
+          jd_text: document.getElementById("posJdInp").value.trim(),
+        }),
+      });
+      closeModal();
+      toast("Position created ✓");
+      renderPositionsWorkspace();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+};
+
+window.openPositionBlueprint = async function (title, jdText) {
+  await openJdBlueprintModal();
+  const tEl = document.getElementById("jdTitleInp");
+  const jEl = document.getElementById("jdRawText");
+  if (tEl) tEl.value = title;
+  if (jEl) jEl.value = jdText;
+};
+
+window.deletePositionById = async function (id) {
+  try {
+    await api(`/api/positions/${encodeURIComponent(id)}`, { method: "DELETE" });
+    toast("Position deleted ✓");
+    renderPositionsWorkspace();
+  } catch (err) {
+    toast(err.message);
+  }
+};
+
+/* ---------- SIDE-BY-SIDE CANDIDATE COMPARISON ---------- */
+async function renderCandidateComparisonWorkspace() {
+  const wrap = document.getElementById("interviewsBody");
+  const data = await api("/api/candidates/compare");
+  const cands = data.candidates || [];
+  const topics = data.topics || [];
+
+  if (cands.length === 0) {
+    wrap.innerHTML = `<div class="panel"><p style="color:var(--text-secondary);">No candidates to compare yet.</p></div>`;
+    return;
+  }
+
+  const headCells = cands
+    .map(
+      (c) => `
+      <th>
+        <div><strong>${esc(c.display_name)}</strong></div>
+        <div style="font-size:11px;font-weight:500;color:var(--text-muted);">${esc(c.target_role.toUpperCase())} ${c.years_experience ? `· ${c.years_experience}y` : ""}</div>
+      </th>`
+    )
+    .join("");
+
+  const overallRow = cands
+    .map((c) => `<td><strong style="font-size:15px;color:var(--accent);">${c.overall_avg !== null && c.overall_avg !== undefined ? `${Number(c.overall_avg).toFixed(2)} / 6` : "—"}</strong></td>`)
+    .join("");
+
+  const recRow = cands
+    .map((c) => `<td><span class="badge ${c.latest_recommendation === "HIRE" || c.latest_recommendation === "STRONG_HIRE" ? "badge-emerald" : "badge-amber"}">${esc(c.latest_recommendation)}</span></td>`)
+    .join("");
+
+  const topicRows = topics
+    .map(
+      (tp) => `
+      <tr>
+        <td><strong>${esc(tp.name)}</strong></td>
+        ${cands
+          .map((c) => {
+            const m = c.categories && c.categories[tp.slug];
+            return `<td>${m ? `<strong>${Number(m.mean).toFixed(2)} / 6</strong> <span style="font-size:11px;color:var(--text-muted);">(${m.count})</span>` : "—"}</td>`;
+          })
+          .join("")}
+      </tr>`
+    )
+    .join("");
+
+  wrap.innerHTML = `
+    <div class="panel">
+      <div class="panel-header">
+        <h3 class="panel-title">📊 Side-by-Side Candidate Comparison (${cands.length})</h3>
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="data-table">
+          <thead><tr><th>Competency / Metric</th>${headCells}</tr></thead>
+          <tbody>
+            <tr><td><strong>Overall Technical Average</strong></td>${overallRow}</tr>
+            <tr><td><strong>Latest Decision</strong></td>${recRow}</tr>
+            ${topicRows}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}

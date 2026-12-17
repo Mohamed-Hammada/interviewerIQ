@@ -61,6 +61,14 @@ pub fn api_router(pool: DbPool) -> Router {
         .route("/api/panels/:id", get(get_panel_detail))
         .route("/api/panels/:id/submit", post(submit_panel_evaluation))
         .route("/api/panels/:id/close", post(close_panel))
+        .route("/api/positions", get(list_positions).post(create_position))
+        .route("/api/positions/:id", put(update_position).delete(delete_position))
+        .route("/api/candidates/compare", get(compare_candidates))
+        .route("/api/ai/config", get(get_ai_config).put(update_ai_config))
+        .route("/api/ai/test", post(test_ai_connection))
+        .route("/api/ai/followup", post(ai_generate_followup))
+        .route("/api/ai/evaluate-draft", post(ai_evaluate_answer_draft))
+        .route("/api/ai/analyze-resume-jd", post(ai_analyze_resume_jd))
         .route("/api/topics", get(list_topics).post(create_topic))
         .route("/api/topics/:slug/subtopics", post(create_subtopic))
         .route("/api/templates", get(list_templates))
@@ -1628,12 +1636,14 @@ async fn list_candidates(
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
     let company_id = auth.company_id;
     let mut stmt = conn.prepare(
-        "SELECT c.id, c.display_name, c.target_role, c.years_experience, c.reference_code, c.notes, c.created_at,
+        "SELECT c.id, c.display_name, c.target_role, c.years_experience, c.reference_code, c.notes,
+                c.resume_text, c.skills_json, c.position_id, c.created_at,
                 (SELECT COUNT(*) FROM interview_session s WHERE s.candidate_id = c.id)
          FROM candidate c WHERE c.company_id = ?1 ORDER BY c.created_at DESC",
     )?;
     let list = stmt
         .query_map(params![company_id], |r| {
+            let sj: String = r.get(7)?;
             Ok(CandidateDto {
                 id: r.get(0)?,
                 display_name: r.get(1)?,
@@ -1641,8 +1651,11 @@ async fn list_candidates(
                 years_experience: r.get(3)?,
                 reference_code: r.get(4)?,
                 notes: r.get(5)?,
-                created_at: r.get(6)?,
-                session_count: r.get::<_, i64>(7)? as usize,
+                resume_text: r.get(6)?,
+                skills: serde_json::from_str(&sj).unwrap_or_default(),
+                position_id: r.get(8)?,
+                created_at: r.get(9)?,
+                session_count: r.get::<_, i64>(10)? as usize,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1668,9 +1681,10 @@ async fn create_candidate(
     } else {
         req.target_role.trim().to_lowercase()
     };
+    let skills_json = serde_json::to_string(&req.skills)?;
     conn.execute(
-        "INSERT INTO candidate (id, company_id, display_name, target_role, years_experience, reference_code, notes, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO candidate (id, company_id, display_name, target_role, years_experience, reference_code, notes, resume_text, skills_json, position_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             id,
             company_id,
@@ -1679,6 +1693,9 @@ async fn create_candidate(
             req.years_experience,
             req.reference_code.trim(),
             req.notes.trim(),
+            req.resume_text.trim(),
+            skills_json,
+            req.position_id,
             now
         ],
     )?;
@@ -1689,6 +1706,9 @@ async fn create_candidate(
         years_experience: req.years_experience,
         reference_code: req.reference_code.trim().to_string(),
         notes: req.notes.trim().to_string(),
+        resume_text: req.resume_text.trim().to_string(),
+        skills: req.skills,
+        position_id: req.position_id,
         created_at: now,
         session_count: 0,
     }))
@@ -1712,16 +1732,21 @@ async fn update_candidate(
     } else {
         req.target_role.trim().to_lowercase()
     };
+    let skills_json = serde_json::to_string(&req.skills)?;
     let changed = conn.execute(
         "UPDATE candidate
-         SET display_name = ?1, target_role = ?2, years_experience = ?3, reference_code = ?4, notes = ?5
-         WHERE id = ?6 AND company_id = ?7",
+         SET display_name = ?1, target_role = ?2, years_experience = ?3, reference_code = ?4, notes = ?5,
+             resume_text = ?6, skills_json = ?7, position_id = ?8
+         WHERE id = ?9 AND company_id = ?10",
         params![
             req.display_name.trim(),
             role,
             req.years_experience,
             req.reference_code.trim(),
             req.notes.trim(),
+            req.resume_text.trim(),
+            skills_json,
+            req.position_id,
             id,
             company_id
         ],
@@ -1742,6 +1767,9 @@ async fn update_candidate(
         years_experience: req.years_experience,
         reference_code: req.reference_code.trim().to_string(),
         notes: req.notes.trim().to_string(),
+        resume_text: req.resume_text.trim().to_string(),
+        skills: req.skills,
+        position_id: req.position_id,
         created_at,
         session_count: sess_count as usize,
     }))
@@ -1757,10 +1785,11 @@ async fn get_candidate_history(
     let company_id = auth.company_id;
     let cand = conn
         .query_row(
-            "SELECT id, display_name, target_role, years_experience, reference_code, notes, created_at
+            "SELECT id, display_name, target_role, years_experience, reference_code, notes, resume_text, skills_json, position_id, created_at
              FROM candidate WHERE id = ?1 AND company_id = ?2",
             params![id, company_id],
             |r| {
+                let sj: String = r.get(7)?;
                 Ok(CandidateDto {
                     id: r.get(0)?,
                     display_name: r.get(1)?,
@@ -1768,7 +1797,10 @@ async fn get_candidate_history(
                     years_experience: r.get(3)?,
                     reference_code: r.get(4)?,
                     notes: r.get(5)?,
-                    created_at: r.get(6)?,
+                    resume_text: r.get(6)?,
+                    skills: serde_json::from_str(&sj).unwrap_or_default(),
+                    position_id: r.get(8)?,
+                    created_at: r.get(9)?,
                     session_count: 0,
                 })
             },
@@ -2040,10 +2072,14 @@ async fn start_session(
     let now = now_iso();
     let tx = conn.transaction()?;
 
+    let mode = match req.interview_mode.trim().to_lowercase().as_str() {
+        "theory" | "coding" | "behavioral" | "combined" => req.interview_mode.trim().to_lowercase(),
+        _ => "combined".to_string(),
+    };
     tx.execute(
         "INSERT INTO interview_session
-         (id, company_id, candidate_id, interviewer_id, template_id, target_role, status, ui_lang, time_budget_min, elapsed_sec, started_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8, 0, ?9)",
+         (id, company_id, candidate_id, interviewer_id, template_id, target_role, status, ui_lang, time_budget_min, elapsed_sec, interview_mode, scheduled_at, meeting_link, started_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8, 0, ?9, ?10, ?11, ?12)",
         params![
             session_id,
             company_id,
@@ -2053,6 +2089,9 @@ async fn start_session(
             role,
             req.ui_lang,
             req.time_budget_min,
+            mode,
+            req.scheduled_at,
+            req.meeting_link.trim(),
             now
         ],
     )?;
@@ -2156,7 +2195,8 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
             "SELECT s.id, s.candidate_id, c.display_name, s.target_role, s.status, s.ui_lang,
                     s.time_budget_min, s.elapsed_sec, s.feeling_score, s.final_recommendation,
                     s.final_rationale, s.started_at, s.completed_at,
-                    COALESCE(i.display_name, 'Interviewer'), COALESCE(co.name, 'Acme Engineering'), s.interviewer_id
+                    COALESCE(i.display_name, 'Interviewer'), COALESCE(co.name, 'Acme Engineering'), s.interviewer_id,
+                    s.interview_mode, s.scheduled_at, s.meeting_link
              FROM interview_session s
              JOIN candidate c ON c.id = s.candidate_id
              LEFT JOIN interviewer i ON i.id = s.interviewer_id
@@ -2181,6 +2221,9 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
                     "interviewer_name": r.get::<_, String>(13)?,
                     "company_name": r.get::<_, String>(14)?,
                     "interviewer_id": r.get::<_, String>(15)?,
+                    "interview_mode": r.get::<_, String>(16)?,
+                    "scheduled_at": r.get::<_, Option<String>>(17)?,
+                    "meeting_link": r.get::<_, String>(18)?,
                 }))
             },
         )
@@ -4169,4 +4212,436 @@ async fn close_panel(
         &format!("Final Hiring Debrief decision: {}", req.final_decision.trim().to_uppercase()),
     );
     build_panel_detail_json(&conn, &panel_id, &auth)
+}
+
+
+/* ==========================================================================
+   V6: CONFIGURABLE MULTI-PROVIDER AI ENGINE (HUMAN-IN-THE-LOOP)
+   ========================================================================== */
+
+async fn get_ai_config(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let cfg = crate::ai::load_company_ai_config(&conn, &auth.company_id)?;
+    Ok(Json(cfg.masked_for_ui()))
+}
+
+async fn update_ai_config(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Json(cfg): Json<crate::ai::AiProviderConfig>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_SETTINGS_MANAGE)?;
+    crate::ai::save_company_ai_config(&conn, &auth.company_id, &cfg, &now_iso())?;
+    let saved = crate::ai::load_company_ai_config(&conn, &auth.company_id)?;
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "AI_CONFIG_UPDATED",
+        "company_ai_config",
+        Some(&auth.company_id),
+        &format!("Configured AI provider '{}' (model={})", saved.provider, saved.model),
+    );
+    Ok(Json(saved.masked_for_ui()))
+}
+
+async fn test_ai_connection(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let cfg = {
+        let conn = pool.conn.lock().unwrap();
+        let auth = crate::iam::authenticate(&conn, &headers, None)?;
+        crate::iam::require_permission(&auth, crate::iam::PERM_SETTINGS_MANAGE)?;
+        crate::ai::load_company_ai_config(&conn, &auth.company_id)?
+    };
+    let res = crate::ai::invoke_json_completion(
+        &cfg,
+        "Return strict JSON: {\"ok\": true, \"status\": \"connected\"}",
+        "Health check ping.",
+    )
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "provider": cfg.provider,
+        "model": cfg.model,
+        "response": res
+    })))
+}
+
+async fn ai_generate_followup(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Json(req): Json<AiFollowupReq>,
+) -> AppResult<Json<Value>> {
+    if req.question_en.trim().is_empty() {
+        return Err(AppError::Validation("Question text is required".into()));
+    }
+    let cfg = {
+        let conn = pool.conn.lock().unwrap();
+        let auth = crate::iam::authenticate(&conn, &headers, None)?;
+        crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+        crate::ai::load_company_ai_config(&conn, &auth.company_id)?
+    };
+
+    let sys = "You are a Staff Java & Distributed Systems technical interviewer assistant. \
+               Generate targeted follow-up probes that distinguish real causal production understanding from memorized textbook definitions. \
+               Return ONLY strict JSON with keys: \
+               {\"followup_en\": string, \"followup_ar\": string, \"what_to_listen_for\": [string], \"memorization_signal\": string}";
+    let usr = format!(
+        "Topic: {} (Level L{})\nQuestion (EN): {}\nQuestion (AR): {}\nCandidate Answer / Notes: {}",
+        req.topic,
+        req.level,
+        req.question_en.trim(),
+        req.question_ar.trim(),
+        if req.candidate_answer.trim().is_empty() {
+            "Candidate gave a brief high-level answer; probe deeper into failure modes."
+        } else {
+            req.candidate_answer.trim()
+        }
+    );
+
+    let ai_json = crate::ai::invoke_json_completion(&cfg, sys, &usr).await?;
+    Ok(Json(json!({
+        "ai_powered": true,
+        "provider": cfg.provider,
+        "model": cfg.model,
+        "human_review_required": true,
+        "result": ai_json
+    })))
+}
+
+async fn ai_evaluate_answer_draft(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Json(req): Json<AiEvalDraftReq>,
+) -> AppResult<Json<Value>> {
+    if req.candidate_answer.trim().is_empty() {
+        return Err(AppError::Validation("Candidate answer notes are required for AI draft analysis".into()));
+    }
+    let cfg = {
+        let conn = pool.conn.lock().unwrap();
+        let auth = crate::iam::authenticate(&conn, &headers, None)?;
+        crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+        crate::ai::load_company_ai_config(&conn, &auth.company_id)?
+    };
+
+    let sys = "You are an objective technical evaluation assistant. NEVER make a final hiring decision. \
+               Analyze the candidate's answer strictly against the expected concepts and separate factual technical accuracy from communication clarity. \
+               Return ONLY strict JSON with keys: \
+               {\"suggested_score_1_to_6\": number, \"dimensions\": {\"accuracy\": number, \"depth\": number, \"clarity\": number, \"completeness\": number}, \
+                \"memorization_risk\": \"low\"|\"medium\"|\"high\", \"evidence_summary\": string, \"misconception\": string, \
+                \"next_validation_probe\": string, \"study_recommendations\": [string]}";
+    let usr = format!(
+        "Question: {}\nExpected Key Answer: {}\nKey Points: {}\nCandidate Answer: {}",
+        req.question_en.trim(),
+        req.expected_answer_en.trim(),
+        req.knowledge_points.join("; "),
+        req.candidate_answer.trim()
+    );
+
+    let ai_json = crate::ai::invoke_json_completion(&cfg, sys, &usr).await?;
+    Ok(Json(json!({
+        "ai_powered": true,
+        "provider": cfg.provider,
+        "model": cfg.model,
+        "deterministic_score_unchanged": true,
+        "human_review_required": true,
+        "draft": ai_json
+    })))
+}
+
+async fn ai_analyze_resume_jd(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Json(req): Json<AiResumeJdReq>,
+) -> AppResult<Json<Value>> {
+    if req.resume_text.trim().is_empty() || req.jd_text.trim().is_empty() {
+        return Err(AppError::Validation("Both resume text and job description text are required".into()));
+    }
+    let cfg = {
+        let conn = pool.conn.lock().unwrap();
+        let auth = crate::iam::authenticate(&conn, &headers, None)?;
+        crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
+        crate::ai::load_company_ai_config(&conn, &auth.company_id)?
+    };
+
+    let sys = "You are a Senior Engineering Hiring Advisor. Cross-analyze a candidate's resume against a Job Description to prepare a fair, evidence-based technical interview plan. \
+               Ignore personal/demographic details. Return ONLY strict JSON with keys: \
+               {\"fit_summary\": string, \"claims_to_verify\": [string], \"skill_gaps\": [string], \
+                \"tailored_questions\": [{\"topic\": string, \"question_en\": string, \"question_ar\": string, \"why_ask\": string}]}";
+    let usr = format!(
+        "Target Role: {}\n--- JOB DESCRIPTION ---\n{}\n--- CANDIDATE RESUME ---\n{}",
+        req.target_role,
+        req.jd_text.trim(),
+        req.resume_text.trim()
+    );
+
+    let ai_json = crate::ai::invoke_json_completion(&cfg, sys, &usr).await?;
+    Ok(Json(json!({
+        "ai_powered": true,
+        "provider": cfg.provider,
+        "model": cfg.model,
+        "human_review_required": true,
+        "analysis": ai_json
+    })))
+}
+
+/* ==========================================================================
+   V6: JOB POSITIONS & SIDE-BY-SIDE CANDIDATE COMPARISON
+   ========================================================================== */
+
+async fn list_positions(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> AppResult<Json<Vec<Value>>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.title, p.department, p.target_role, p.status, p.jd_text, p.blueprint_id, p.created_at,
+                (SELECT COUNT(*) FROM candidate c WHERE c.position_id = p.id)
+         FROM job_position p
+         WHERE p.company_id = ?1
+         ORDER BY p.created_at DESC",
+    )?;
+    let list: Vec<Value> = stmt
+        .query_map(params![auth.company_id], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "title": r.get::<_, String>(1)?,
+                "department": r.get::<_, String>(2)?,
+                "target_role": r.get::<_, String>(3)?,
+                "status": r.get::<_, String>(4)?,
+                "jd_text": r.get::<_, String>(5)?,
+                "blueprint_id": r.get::<_, Option<String>>(6)?,
+                "created_at": r.get::<_, String>(7)?,
+                "candidate_count": r.get::<_, i64>(8)?,
+            }))
+        })?
+        .flatten()
+        .collect();
+    Ok(Json(list))
+}
+
+async fn create_position(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Json(req): Json<JobPositionReq>,
+) -> AppResult<Json<Value>> {
+    if req.title.trim().is_empty() {
+        return Err(AppError::Validation("Position title is required".into()));
+    }
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_CANDIDATES_WRITE)?;
+
+    let id = new_id();
+    let now = now_iso();
+    conn.execute(
+        "INSERT INTO job_position (id, company_id, title, department, target_role, status, jd_text, blueprint_id, created_by, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            id,
+            auth.company_id,
+            req.title.trim(),
+            req.department.trim(),
+            req.target_role.trim().to_lowercase(),
+            req.status.trim().to_lowercase(),
+            req.jd_text.trim(),
+            req.blueprint_id,
+            auth.user_id,
+            now
+        ],
+    )?;
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "POSITION_CREATED",
+        "job_position",
+        Some(&id),
+        &format!("Created open position '{}' ({})", req.title.trim(), req.target_role),
+    );
+    Ok(Json(json!({
+        "id": id,
+        "title": req.title.trim(),
+        "department": req.department.trim(),
+        "target_role": req.target_role.trim().to_lowercase(),
+        "status": req.status.trim().to_lowercase(),
+        "jd_text": req.jd_text.trim(),
+        "blueprint_id": req.blueprint_id,
+        "created_at": now,
+        "candidate_count": 0
+    })))
+}
+
+async fn update_position(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<JobPositionReq>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_CANDIDATES_WRITE)?;
+    let changed = conn.execute(
+        "UPDATE job_position
+         SET title = ?1, department = ?2, target_role = ?3, status = ?4, jd_text = ?5, blueprint_id = ?6
+         WHERE id = ?7 AND company_id = ?8",
+        params![
+            req.title.trim(),
+            req.department.trim(),
+            req.target_role.trim().to_lowercase(),
+            req.status.trim().to_lowercase(),
+            req.jd_text.trim(),
+            req.blueprint_id,
+            id,
+            auth.company_id
+        ],
+    )?;
+    if changed == 0 {
+        return Err(AppError::NotFound(format!("Position '{id}' not found")));
+    }
+    Ok(Json(json!({ "id": id, "status": req.status })))
+}
+
+async fn delete_position(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_CANDIDATES_DELETE)?;
+    let deleted = conn.execute(
+        "DELETE FROM job_position WHERE id = ?1 AND company_id = ?2",
+        params![id, auth.company_id],
+    )?;
+    if deleted == 0 {
+        return Err(AppError::NotFound(format!("Position '{id}' not found")));
+    }
+    Ok(Json(json!({ "deleted": id })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CompareQuery {
+    ids: Option<String>,
+}
+
+async fn compare_candidates(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Query(q): Query<CompareQuery>,
+) -> AppResult<Json<Value>> {
+    let conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+
+    let ids: Vec<String> = q
+        .ids
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(5)
+        .collect();
+
+    let target_ids: Vec<String> = if ids.is_empty() {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM candidate WHERE company_id = ?1 ORDER BY created_at DESC LIMIT 4",
+        )?;
+        let rows: Vec<String> = stmt
+            .query_map(params![auth.company_id], |r| r.get(0))?
+            .flatten()
+            .collect();
+        rows
+    } else {
+        ids
+    };
+
+    let mut compared = Vec::new();
+    let mut all_topics: BTreeMap<String, String> = BTreeMap::new();
+
+    for cid in target_ids {
+        let row: Option<(String, String, Option<i32>, String, String)> = conn
+            .query_row(
+                "SELECT display_name, target_role, years_experience, skills_json, resume_text
+                 FROM candidate WHERE id = ?1 AND company_id = ?2",
+                params![cid, auth.company_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .ok();
+        let Some((name, role, yoe, skills_j, resume)) = row else {
+            continue;
+        };
+        let skills: Vec<String> = serde_json::from_str(&skills_j).unwrap_or_default();
+
+        let mut cat_stmt = conn.prepare(
+            "SELECT t.slug, t.name_en, ROUND(AVG(ae.score), 2), COUNT(ae.id)
+             FROM interview_session s
+             JOIN session_question sq ON sq.session_id = s.id
+             JOIN answer_evaluation ae ON ae.session_question_id = sq.id
+             JOIN topic t ON t.id = sq.topic_id
+             WHERE s.candidate_id = ?1 AND s.company_id = ?2 AND UPPER(ae.outcome) != 'NO_ANSWER'
+             GROUP BY t.id",
+        )?;
+        let mut cat_map: BTreeMap<String, Value> = BTreeMap::new();
+        let mut all_scores = Vec::new();
+        for pair in cat_stmt
+            .query_map(params![cid, auth.company_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, f64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?
+            .flatten()
+        {
+            all_topics.insert(pair.0.clone(), pair.1.clone());
+            all_scores.push(pair.2);
+            cat_map.insert(pair.0, json!({ "mean": pair.2, "count": pair.3 }));
+        }
+
+        let overall_avg = if all_scores.is_empty() {
+            None
+        } else {
+            Some(((all_scores.iter().sum::<f64>() / all_scores.len() as f64) * 100.0).round() / 100.0)
+        };
+        let latest_rec: String = conn
+            .query_row(
+                "SELECT final_recommendation FROM interview_session
+                 WHERE candidate_id = ?1 AND company_id = ?2 AND TRIM(final_recommendation) != ''
+                 ORDER BY completed_at DESC LIMIT 1",
+                params![cid, auth.company_id],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| "PENDING".into());
+
+        compared.push(json!({
+            "candidate_id": cid,
+            "display_name": name,
+            "target_role": role,
+            "years_experience": yoe,
+            "skills": skills,
+            "has_resume": !resume.trim().is_empty(),
+            "overall_avg": overall_avg,
+            "latest_recommendation": latest_rec,
+            "categories": cat_map
+        }));
+    }
+
+    Ok(Json(json!({
+        "topics": all_topics.into_iter().map(|(slug, name)| json!({"slug": slug, "name": name})).collect::<Vec<_>>(),
+        "candidates": compared
+    })))
 }

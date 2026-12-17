@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod blueprint;
 pub mod db;
 pub mod engine;

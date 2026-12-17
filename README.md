@@ -34,7 +34,7 @@ Then open **`http://127.0.0.1:8080`** in your browser.
 - **Interviewer**: `interviewer@acme.dev` / `Interviewer123!`
 - **Hiring Manager (Viewer)**: `viewer@acme.dev` / `Viewer123!`
 
-- **SQLite Database**: `data/interview.db` (`PRAGMA foreign_keys = ON`, `WAL` mode, migrations `V1`–`V5` applied automatically).
+- **SQLite Database**: `data/interview.db` (`PRAGMA foreign_keys = ON`, `WAL` mode, migrations `V1`–`V6` applied automatically).
 - **Startup Backups**: Automatically copies `data/interview.db` to `backups/interview-YYYYMMDD-HHMMSS.db` on startup and retains the last **7** backups.
 - **Custom Port / Data Folder**:
   ```powershell

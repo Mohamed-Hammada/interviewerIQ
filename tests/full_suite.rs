@@ -1213,3 +1213,236 @@ async fn test_phase1_p0_blueprint_evidence_calibration_and_blind_panel() {
     assert_eq!(closed["panel"]["status"], "closed");
     assert_eq!(closed["panel"]["final_decision"], "HIRE");
 }
+
+
+#[tokio::test]
+async fn test_v6_ai_provider_mock_server_positions_modes_and_compare() {
+    let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
+    bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
+    let app = build_app(pool, Path::new("static"));
+    let admin_bearer = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+
+    // 1. When AI is disabled, /api/ai/followup MUST return 400 (never fake AI!)
+    let disabled_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai/followup")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(json!({"question_en": "Explain Outbox pattern"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(disabled_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Spin up a real local mock OpenAI-compatible HTTP server on 127.0.0.1:0
+    let mock_router = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            let sys = body["messages"][0]["content"].as_str().unwrap_or("");
+            let content = if sys.contains("followup_en") {
+                json!({
+                    "followup_en": "What happens if the DB commits but Kafka publish fails?",
+                    "followup_ar": "ماذا يحدث لو تم الحفظ في قاعدة البيانات وفشل النشر في Kafka؟",
+                    "what_to_listen_for": ["Transactional Outbox", "Idempotent consumer"],
+                    "memorization_signal": "Candidate only mentions @Transactional without broker failure."
+                })
+                .to_string()
+            } else if sys.contains("suggested_score_1_to_6") {
+                json!({
+                    "suggested_score_1_to_6": 5,
+                    "dimensions": {"accuracy": 5, "depth": 5, "clarity": 4, "completeness": 5},
+                    "memorization_risk": "low",
+                    "evidence_summary": "Clearly explained transactional outbox with CDC relay.",
+                    "misconception": "",
+                    "next_validation_probe": "Ask about consumer deduplication table.",
+                    "study_recommendations": ["Debezium Outbox Event Router"]
+                })
+                .to_string()
+            } else if sys.contains("claims_to_verify") {
+                json!({
+                    "fit_summary": "Strong Java FinTech match.",
+                    "claims_to_verify": ["Verify 10k TPS Kafka ledger throughput claim"],
+                    "skill_gaps": ["Kubernetes"],
+                    "tailored_questions": [{"topic": "messaging", "question_en": "How did you handle duplicate settlement events?", "question_ar": "كيف عالجت أحداث التسوية المكررة؟", "why_ask": "Validate production ownership"}]
+                })
+                .to_string()
+            } else {
+                json!({"ok": true, "status": "connected"}).to_string()
+            };
+            axum::Json(json!({
+                "choices": [{ "message": { "content": content } }]
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    // 3. Save AI provider pointing to mock OpenAI-compatible server
+    let save_ai = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/ai/config")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(
+                    json!({
+                        "provider": "openai",
+                        "base_url": format!("http://{}", addr),
+                        "model": "mock-gpt-4o",
+                        "api_key": "sk-test-12345678",
+                        "temperature": 0.2,
+                        "timeout_sec": 10
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(save_ai.status(), StatusCode::OK);
+
+    // 4. Test /api/ai/test, /api/ai/followup, /api/ai/evaluate-draft, /api/ai/analyze-resume-jd
+    let test_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai/test")
+                .header("authorization", &admin_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(test_resp.status(), StatusCode::OK);
+
+    let fu_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai/followup")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(json!({"question_en": "Outbox pattern", "candidate_answer": "We save to DB then send to Kafka"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fu_resp.status(), StatusCode::OK);
+    let fu: Value = serde_json::from_slice(&fu_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(fu["ai_powered"], true);
+    assert_eq!(fu["human_review_required"], true);
+    assert!(fu["result"]["followup_ar"].as_str().unwrap().contains("Kafka"));
+
+    let draft_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai/evaluate-draft")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(json!({"question_en": "Outbox", "candidate_answer": "Used Debezium CDC relay"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(draft_resp.status(), StatusCode::OK);
+    let draft: Value = serde_json::from_slice(&draft_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(draft["deterministic_score_unchanged"], true);
+    assert_eq!(draft["draft"]["suggested_score_1_to_6"], 5);
+
+    let rj_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai/analyze-resume-jd")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(json!({"resume_text": "Built 10k TPS Java Kafka ledger", "jd_text": "Senior Java Payments Engineer"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rj_resp.status(), StatusCode::OK);
+
+    // 5. Positions, Candidate Resume + Skills, Interview Mode + Scheduling, and Candidate Comparison
+    let pos_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/positions")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(json!({"title": "Staff Java Engineer", "department": "Payments", "target_role": "lead", "jd_text": "Java 21 Kafka"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pos_resp.status(), StatusCode::OK);
+    let pos: Value = serde_json::from_slice(&pos_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let pos_id = pos["id"].as_str().unwrap().to_string();
+
+    let c_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/candidates")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(json!({"display_name": "Omar R.", "target_role": "lead", "resume_text": "8y Java", "skills": ["Java 21", "Kafka"], "position_id": pos_id}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(c_resp.status(), StatusCode::OK);
+    let cand: Value = serde_json::from_slice(&c_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let cand_id = cand["id"].as_str().unwrap();
+
+    let s_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sessions")
+                .header("content-type", "application/json")
+                .header("authorization", &admin_bearer)
+                .body(Body::from(json!({"candidate_id": cand_id, "target_role": "lead", "interview_mode": "coding", "meeting_link": "https://meet.example/123"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(s_resp.status(), StatusCode::OK);
+    let sess: Value = serde_json::from_slice(&s_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(sess["session"]["interview_mode"], "coding");
+    assert_eq!(sess["session"]["meeting_link"], "https://meet.example/123");
+
+    let cmp_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/candidates/compare")
+                .header("authorization", &admin_bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cmp_resp.status(), StatusCode::OK);
+    let cmp: Value = serde_json::from_slice(&cmp_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(cmp["candidates"].as_array().unwrap().len(), 1);
+    assert_eq!(cmp["candidates"][0]["has_resume"], true);
+}

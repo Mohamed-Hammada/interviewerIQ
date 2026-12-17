@@ -211,6 +211,12 @@ pub struct CandidateDto {
     pub years_experience: Option<i32>,
     pub reference_code: String,
     pub notes: String,
+    #[serde(default)]
+    pub resume_text: String,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub position_id: Option<String>,
     pub created_at: String,
     #[serde(default)]
     pub session_count: usize,
@@ -225,6 +231,12 @@ pub struct CreateCandidateReq {
     pub reference_code: String,
     #[serde(default)]
     pub notes: String,
+    #[serde(default)]
+    pub resume_text: String,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub position_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,6 +248,12 @@ pub struct UpdateCandidateReq {
     pub reference_code: String,
     #[serde(default)]
     pub notes: String,
+    #[serde(default)]
+    pub resume_text: String,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub position_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -296,6 +314,17 @@ pub struct StartSessionReq {
     /// Optional interviewer-selected sample questions per category
     #[serde(default)]
     pub sample_question_ids: Vec<String>,
+    /// theory | coding | behavioral | combined
+    #[serde(default = "default_interview_mode")]
+    pub interview_mode: String,
+    #[serde(default)]
+    pub scheduled_at: Option<String>,
+    #[serde(default)]
+    pub meeting_link: String,
+}
+
+fn default_interview_mode() -> String {
+    "combined".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -533,4 +562,58 @@ pub struct SubmitPanelEvalReq {
 pub struct ClosePanelReq {
     pub final_decision: String,
     pub final_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobPositionReq {
+    pub title: String,
+    #[serde(default = "default_dept")]
+    pub department: String,
+    #[serde(default = "default_senior_role")]
+    pub target_role: String,
+    #[serde(default = "default_pos_status")]
+    pub status: String,
+    #[serde(default)]
+    pub jd_text: String,
+    #[serde(default)]
+    pub blueprint_id: Option<String>,
+}
+
+fn default_dept() -> String {
+    "Engineering".to_string()
+}
+
+fn default_pos_status() -> String {
+    "open".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiFollowupReq {
+    pub question_en: String,
+    #[serde(default)]
+    pub question_ar: String,
+    #[serde(default)]
+    pub candidate_answer: String,
+    #[serde(default)]
+    pub topic: String,
+    #[serde(default = "default_level")]
+    pub level: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiEvalDraftReq {
+    pub question_en: String,
+    #[serde(default)]
+    pub expected_answer_en: String,
+    pub candidate_answer: String,
+    #[serde(default)]
+    pub knowledge_points: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiResumeJdReq {
+    pub resume_text: String,
+    pub jd_text: String,
+    #[serde(default = "default_senior_role")]
+    pub target_role: String,
 }
