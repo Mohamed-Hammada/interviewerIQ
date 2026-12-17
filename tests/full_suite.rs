@@ -92,6 +92,7 @@ fn test_validator_rejects_definitions_missing_twists_and_cycles() {
         evaluation_criteria: vec![],
         tags: vec![],
         version_num: None,
+        company_id: "global".into(),
     };
 
     let mut bad_q2 = bad_q1.clone();
@@ -387,27 +388,30 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
         .unwrap()
         .to_string();
 
-    // 4. Edit JAVA-CONC-L3-04 in bank -> creates v2 while past session snapshot stays intact!
-    let get_q = app
+    // 4. Customize global JAVA-CONC-L3-04 into a company-owned copy and edit -> creates v2 while global stays immutable!
+    let cust_resp = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/questions/JAVA-CONC-L3-04")
+                .method("POST")
+                .uri("/api/questions/JAVA-CONC-L3-04/customize")
                 .header("authorization", &bearer)
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
+    assert_eq!(cust_resp.status(), StatusCode::OK);
     let mut q_obj: Value =
-        serde_json::from_slice(&get_q.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        serde_json::from_slice(&cust_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let custom_qid = q_obj["id"].as_str().unwrap().to_string();
     q_obj["en"]["scenario"] = json!("Updated v2 scenario text");
     let put_q = app
         .clone()
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/api/questions/JAVA-CONC-L3-04")
+                .uri(format!("/api/questions/{custom_qid}"))
                 .header("content-type", "application/json")
                 .header("authorization", &bearer)
                 .body(Body::from(q_obj.to_string()))
@@ -421,7 +425,7 @@ async fn test_full_interview_api_flow_versioning_and_bilingual_exports() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/questions/JAVA-CONC-L3-04")
+                .uri(format!("/api/questions/{custom_qid}"))
                 .header("authorization", &bearer)
                 .body(Body::empty())
                 .unwrap(),
@@ -1872,4 +1876,366 @@ async fn test_remediation_tenant_settings_rate_limit_and_ai_blueprint_recovery()
         .await
         .unwrap();
     assert_eq!(eval_fail.status(), StatusCode::BAD_REQUEST);
+}
+
+
+#[tokio::test]
+async fn test_wp01_question_bank_tenant_isolation_and_global_immutability() {
+    let pool = DbPool::in_memory(Path::new("migrations")).unwrap();
+    bootstrap_bank(&pool, Path::new("question-bank")).unwrap();
+    let app = build_app(pool, Path::new("static"));
+
+    let tenant_a = format!("Bearer {}", login_token(&app, "admin@acme.dev", "Admin123!").await);
+
+    // Register Tenant B ("Beta Corp")
+    let reg_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/register")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "company_name": "Beta Corp",
+                        "plan": "pro",
+                        "admin_name": "Beta Admin",
+                        "email": "admin@betacorp.io",
+                        "password": "Password123!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg_b.status(), StatusCode::OK);
+    let reg_b_json: Value =
+        serde_json::from_slice(&reg_b.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let tenant_b = format!("Bearer {}", reg_b_json["token"].as_str().unwrap());
+
+    // Fetch global question JAVA-CONC-L3-04
+    let get_g = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/questions/JAVA-CONC-L3-04")
+                .header("authorization", &tenant_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_g.status(), StatusCode::OK);
+    let global_q: Value =
+        serde_json::from_slice(&get_g.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(global_q["company_id"], "global");
+
+    // 1. Global question MUST be immutable to tenants on ALL mutation endpoints (403 Forbidden)
+    let put_global = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/questions/JAVA-CONC-L3-04")
+                .header("content-type", "application/json")
+                .header("authorization", &tenant_a)
+                .body(Body::from(global_q.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_global.status(), StatusCode::FORBIDDEN);
+
+    let post_global = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/questions")
+                .header("content-type", "application/json")
+                .header("authorization", &tenant_a)
+                .body(Body::from(global_q.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(post_global.status(), StatusCode::FORBIDDEN);
+
+    let rev_global = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/questions/JAVA-CONC-L3-04/review")
+                .header("authorization", &tenant_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rev_global.status(), StatusCode::FORBIDDEN);
+
+    let del_global = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/questions/JAVA-CONC-L3-04")
+                .header("authorization", &tenant_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_global.status(), StatusCode::FORBIDDEN);
+
+    let imp_global = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/questions/import")
+                .header("content-type", "application/json")
+                .header("authorization", &tenant_a)
+                .body(Body::from(
+                    json!({
+                        "format": "json",
+                        "content": json!({"questions": [global_q]}).to_string()
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(imp_global.status(), StatusCode::FORBIDDEN);
+
+    // 2. Tenant A customizes global question -> creates tenant-owned copy
+    let cust_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/questions/JAVA-CONC-L3-04/customize")
+                .header("authorization", &tenant_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cust_a.status(), StatusCode::OK);
+    let mut a_copy: Value =
+        serde_json::from_slice(&cust_a.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let a_copy_id = a_copy["id"].as_str().unwrap().to_string();
+    assert_eq!(a_copy["company_id"], "default-company");
+    assert_ne!(a_copy_id, "JAVA-CONC-L3-04");
+
+    // Tenant A CAN update and review its own copy
+    a_copy["en"]["scenario"] = json!("Acme custom production scenario");
+    let upd_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/questions/{a_copy_id}"))
+                .header("content-type", "application/json")
+                .header("authorization", &tenant_a)
+                .body(Body::from(a_copy.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(upd_a.status(), StatusCode::OK);
+
+    let rev_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/questions/{a_copy_id}/review"))
+                .header("authorization", &tenant_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rev_a.status(), StatusCode::OK);
+
+    // 3. Tenant B MUST NOT see, export, update, upsert, review, import-overwrite, or retire Tenant A's copy!
+    let b_get = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/questions/{a_copy_id}"))
+                .header("authorization", &tenant_b)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(b_get.status(), StatusCode::NOT_FOUND);
+
+    let b_list = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/questions")
+                .header("authorization", &tenant_b)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let b_list_json: Value =
+        serde_json::from_slice(&b_list.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(
+        !b_list_json
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["id"] == a_copy_id),
+        "Tenant B must never list Tenant A's private question"
+    );
+
+    let b_export = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/questions/export?format=json")
+                .header("authorization", &tenant_b)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let b_exp_str = String::from_utf8(
+        b_export
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(!b_exp_str.contains(&a_copy_id), "Tenant B export must never contain Tenant A's private question");
+
+    let b_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/questions/{a_copy_id}"))
+                .header("content-type", "application/json")
+                .header("authorization", &tenant_b)
+                .body(Body::from(a_copy.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(b_put.status(), StatusCode::FORBIDDEN);
+
+    let b_post = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/questions")
+                .header("content-type", "application/json")
+                .header("authorization", &tenant_b)
+                .body(Body::from(a_copy.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(b_post.status(), StatusCode::FORBIDDEN);
+
+    let b_rev = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/questions/{a_copy_id}/review"))
+                .header("authorization", &tenant_b)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(b_rev.status(), StatusCode::FORBIDDEN);
+
+    let b_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/questions/{a_copy_id}"))
+                .header("authorization", &tenant_b)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(b_del.status(), StatusCode::FORBIDDEN);
+
+    let b_imp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/questions/import")
+                .header("content-type", "application/json")
+                .header("authorization", &tenant_b)
+                .body(Body::from(
+                    json!({
+                        "format": "json",
+                        "content": json!({"questions": [a_copy]}).to_string()
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(b_imp.status(), StatusCode::FORBIDDEN);
+
+    // 4. Tenant A CAN retire its own copy and audit log records all mutations
+    let a_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/questions/{a_copy_id}"))
+                .header("authorization", &tenant_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(a_del.status(), StatusCode::OK);
+
+    let audits_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/iam/audit")
+                .header("authorization", &tenant_a)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let audits: Value =
+        serde_json::from_slice(&audits_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let actions: Vec<&str> = audits
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x["action"].as_str())
+        .collect();
+    assert!(actions.contains(&"QUESTION_CUSTOMIZED"));
+    assert!(actions.contains(&"QUESTION_UPDATED"));
+    assert!(actions.contains(&"QUESTION_REVIEWED"));
+    assert!(actions.contains(&"QUESTION_RETIRED"));
 }

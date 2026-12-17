@@ -5,7 +5,7 @@ use crate::engine::{
 };
 use crate::error::{AppError, AppResult};
 use crate::importer::{
-    export_questions_csv, import_questions_into_db, load_all_questions_from_db,
+    export_questions_csv, import_questions_for_company, load_questions_for_company,
     parse_questions_csv, parse_questions_json, parse_questions_yaml,
 };
 use crate::models::*;
@@ -79,6 +79,7 @@ pub fn api_router(pool: DbPool) -> Router {
         .route("/api/questions/export", get(export_questions_api))
         .route("/api/questions/:id", get(get_question).put(update_question).delete(retire_question))
         .route("/api/questions/:id/review", post(mark_question_reviewed))
+        .route("/api/questions/:id/customize", post(customize_question))
         .route("/api/candidates", get(list_candidates).post(create_candidate))
         .route(
             "/api/candidates/:id",
@@ -1383,8 +1384,8 @@ async fn list_questions(
     Query(f): Query<QuestionFilter>,
 ) -> AppResult<Json<Vec<QuestionSpec>>> {
     let conn = pool.conn.lock().unwrap();
-    let _auth = crate::iam::authenticate(&conn, &headers, None)?;
-    let all = load_all_questions_from_db(&conn, f.include_retired.unwrap_or(false))?;
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let all = load_questions_for_company(&conn, &auth.company_id, f.include_retired.unwrap_or(false))?;
     let q_lower = f.search.as_ref().map(|s| s.to_lowercase());
     let filtered: Vec<QuestionSpec> = all
         .into_iter()
@@ -1451,8 +1452,8 @@ async fn get_question(
     Path(id): Path<String>,
 ) -> AppResult<Json<QuestionSpec>> {
     let conn = pool.conn.lock().unwrap();
-    let _auth = crate::iam::authenticate(&conn, &headers, None)?;
-    let all = load_all_questions_from_db(&conn, true)?;
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let all = load_questions_for_company(&conn, &auth.company_id, true)?;
     let found = all
         .into_iter()
         .find(|q| q.id == id)
@@ -1468,21 +1469,8 @@ async fn upsert_question(
     let mut conn = pool.conn.lock().unwrap();
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
     crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
-    let existing_co: Option<String> = conn
-        .query_row("SELECT company_id FROM question WHERE id = ?1", params![q.id], |r| r.get(0))
-        .ok();
-    if let Some(ref eco) = existing_co {
-        if eco != "global" && eco != &auth.company_id {
-            return Err(AppError::Forbidden("Cannot modify a question owned by another company".into()));
-        }
-    }
-    let report = import_questions_into_db(&mut conn, &[q.clone()], true)?;
-    if existing_co.is_none() {
-        let _ = conn.execute(
-            "UPDATE question SET company_id = ?1 WHERE id = ?2",
-            params![auth.company_id, q.id],
-        );
-    }
+    let report =
+        import_questions_for_company(&mut conn, std::slice::from_ref(&q), true, &auth.company_id)?;
     crate::iam::record_audit(
         &conn,
         &auth.company_id,
@@ -1492,9 +1480,9 @@ async fn upsert_question(
         "QUESTION_SAVED",
         "question",
         Some(&q.id),
-        &format!("Saved question {}", q.id),
+        &format!("Saved company-owned question {}", q.id),
     );
-    Ok(Json(json!({"id": q.id, "validation": report})))
+    Ok(Json(json!({"id": q.id, "company_id": auth.company_id, "validation": report})))
 }
 
 async fn update_question(
@@ -1507,15 +1495,8 @@ async fn update_question(
     let mut conn = pool.conn.lock().unwrap();
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
     crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
-    let existing_co: Option<String> = conn
-        .query_row("SELECT company_id FROM question WHERE id = ?1", params![id], |r| r.get(0))
-        .ok();
-    if let Some(ref eco) = existing_co {
-        if eco != "global" && eco != &auth.company_id {
-            return Err(AppError::Forbidden("Cannot modify a question owned by another company".into()));
-        }
-    }
-    let report = import_questions_into_db(&mut conn, &[q], true)?;
+    let report =
+        import_questions_for_company(&mut conn, std::slice::from_ref(&q), true, &auth.company_id)?;
     crate::iam::record_audit(
         &conn,
         &auth.company_id,
@@ -1525,9 +1506,52 @@ async fn update_question(
         "QUESTION_UPDATED",
         "question",
         Some(&id),
-        &format!("Updated question {}", id),
+        &format!("Updated company-owned question {}", id),
     );
-    Ok(Json(json!({"id": id, "validation": report})))
+    Ok(Json(json!({"id": id, "company_id": auth.company_id, "validation": report})))
+}
+
+async fn customize_question(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    Path(source_id): Path<String>,
+) -> AppResult<Json<QuestionSpec>> {
+    let mut conn = pool.conn.lock().unwrap();
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
+
+    let visible = load_questions_for_company(&conn, &auth.company_id, false)?;
+    let mut cloned = visible
+        .into_iter()
+        .find(|q| q.id == source_id)
+        .ok_or_else(|| AppError::NotFound(format!("Question '{source_id}' not found")))?;
+
+    let suffix = &new_id()[..6].to_uppercase();
+    let new_qid = format!("{source_id}-CUST-{suffix}");
+    cloned.id = new_qid.clone();
+    cloned.company_id = auth.company_id.clone();
+    cloned.status = "draft".to_string();
+    cloned.source = format!("customized_from:{source_id}");
+    cloned.version_num = Some(1);
+
+    import_questions_for_company(
+        &mut conn,
+        std::slice::from_ref(&cloned),
+        false,
+        &auth.company_id,
+    )?;
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "QUESTION_CUSTOMIZED",
+        "question",
+        Some(&new_qid),
+        &format!("Created tenant-owned copy {} from {}", new_qid, source_id),
+    );
+    Ok(Json(cloned))
 }
 
 async fn retire_question(
@@ -1541,18 +1565,24 @@ async fn retire_question(
     let existing_co: Option<String> = conn
         .query_row("SELECT company_id FROM question WHERE id = ?1", params![id], |r| r.get(0))
         .ok();
-    if let Some(ref eco) = existing_co {
-        if eco != "global" && eco != &auth.company_id {
-            return Err(AppError::Forbidden("Cannot retire a question owned by another company".into()));
+    match existing_co.as_deref() {
+        None => return Err(AppError::NotFound(format!("Question '{id}' not found"))),
+        Some("global") => {
+            return Err(AppError::Forbidden(
+                "Global questions are immutable and cannot be retired by tenants.".into(),
+            ))
         }
+        Some(eco) if eco != auth.company_id => {
+            return Err(AppError::Forbidden(
+                "Cannot retire a question owned by another company.".into(),
+            ))
+        }
+        _ => {}
     }
-    let changed = conn.execute(
-        "UPDATE question SET status = 'retired', updated_at = ?1 WHERE id = ?2",
-        params![now_iso(), id],
+    conn.execute(
+        "UPDATE question SET status = 'retired', updated_at = ?1 WHERE id = ?2 AND company_id = ?3",
+        params![now_iso(), id, auth.company_id],
     )?;
-    if changed == 0 {
-        return Err(AppError::NotFound(format!("Question '{id}' not found")));
-    }
     crate::iam::record_audit(
         &conn,
         &auth.company_id,
@@ -1562,7 +1592,7 @@ async fn retire_question(
         "QUESTION_RETIRED",
         "question",
         Some(&id),
-        &format!("Retired question {}", id),
+        &format!("Retired company-owned question {}", id),
     );
     Ok(Json(json!({"id": id, "status": "retired"})))
 }
@@ -1575,13 +1605,39 @@ async fn mark_question_reviewed(
     let conn = pool.conn.lock().unwrap();
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
     crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
-    let changed = conn.execute(
-        "UPDATE question SET status = 'reviewed', needs_verification = 0, ar_needs_review = 0, updated_at = ?1 WHERE id = ?2",
-        params![now_iso(), id],
-    )?;
-    if changed == 0 {
-        return Err(AppError::NotFound(format!("Question '{id}' not found")));
+    let existing_co: Option<String> = conn
+        .query_row("SELECT company_id FROM question WHERE id = ?1", params![id], |r| r.get(0))
+        .ok();
+    match existing_co.as_deref() {
+        None => return Err(AppError::NotFound(format!("Question '{id}' not found"))),
+        Some("global") => {
+            return Err(AppError::Forbidden(
+                "Global questions are immutable. Customize a company copy to review or edit.".into(),
+            ))
+        }
+        Some(eco) if eco != auth.company_id => {
+            return Err(AppError::Forbidden(
+                "Cannot review a question owned by another company.".into(),
+            ))
+        }
+        _ => {}
     }
+    conn.execute(
+        "UPDATE question SET status = 'reviewed', needs_verification = 0, ar_needs_review = 0, updated_at = ?1
+         WHERE id = ?2 AND company_id = ?3",
+        params![now_iso(), id, auth.company_id],
+    )?;
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "QUESTION_REVIEWED",
+        "question",
+        Some(&id),
+        &format!("Marked company-owned question {} as reviewed", id),
+    );
     Ok(Json(json!({"id": id, "status": "reviewed"})))
 }
 
@@ -1590,8 +1646,8 @@ async fn validate_current_bank(
     headers: HeaderMap,
 ) -> AppResult<Json<Value>> {
     let conn = pool.conn.lock().unwrap();
-    let _auth = crate::iam::authenticate(&conn, &headers, None)?;
-    let all = load_all_questions_from_db(&conn, false)?;
+    let auth = crate::iam::authenticate(&conn, &headers, None)?;
+    let all = load_questions_for_company(&conn, &auth.company_id, false)?;
     let report = validate_bank(&all, None);
     Ok(Json(json!(report)))
 }
@@ -1620,9 +1676,21 @@ async fn import_questions_api(
     let mut conn = pool.conn.lock().unwrap();
     let auth = crate::iam::authenticate(&conn, &headers, None)?;
     crate::iam::require_permission(&auth, crate::iam::PERM_QUESTIONS_WRITE)?;
-    let report = import_questions_into_db(&mut conn, &parsed, true)?;
+    let report = import_questions_for_company(&mut conn, &parsed, true, &auth.company_id)?;
+    crate::iam::record_audit(
+        &conn,
+        &auth.company_id,
+        Some(&auth.user_id),
+        &auth.name,
+        &auth.role,
+        "QUESTIONS_IMPORTED",
+        "question",
+        None,
+        &format!("Imported {} company-owned question(s) ({})", parsed.len(), req.format),
+    );
     Ok(Json(json!({
         "imported": parsed.len(),
+        "company_id": auth.company_id,
         "report": report
     })))
 }
@@ -1644,8 +1712,8 @@ async fn export_questions_api(
     Query(q): Query<ExportFormatQuery>,
 ) -> AppResult<impl IntoResponse> {
     let conn = pool.conn.lock().unwrap();
-    let _auth = crate::iam::authenticate(&conn, &headers, q.token.as_deref())?;
-    let mut list = load_all_questions_from_db(&conn, false)?;
+    let auth = crate::iam::authenticate(&conn, &headers, q.token.as_deref())?;
+    let mut list = load_questions_for_company(&conn, &auth.company_id, false)?;
     if let Some(t) = &q.topic {
         if !t.is_empty() {
             list.retain(|x| &x.topic == t);
@@ -2187,7 +2255,7 @@ async fn start_session(
 
     // Queue any interviewer-selected sample questions per category right away
     if !req.sample_question_ids.is_empty() {
-        let all_qs = load_all_questions_from_db(&conn, false)?;
+        let all_qs = load_questions_for_company(&conn, &company_id, false)?;
         let mut ord = 1i32;
         for qid in &req.sample_question_ids {
             if let Some(q) = all_qs.iter().find(|x| &x.id == qid) {
@@ -2514,7 +2582,14 @@ fn build_session_detail(conn: &Connection, session_id: &str) -> AppResult<Value>
         })
         .unwrap_or_else(|| "java-core".into());
 
-    let bank = load_all_questions_from_db(conn, false)?;
+    let session_co: String = conn
+        .query_row(
+            "SELECT company_id FROM interview_session WHERE id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|_| "global".to_string());
+    let bank = load_questions_for_company(conn, &session_co, false)?;
     let adaptive: AdaptiveRecommendation = suggest_next(
         &AdaptiveSessionState {
             target_role,
@@ -2556,7 +2631,7 @@ async fn ask_session_question(
     let now = now_iso();
 
     if let Some(qid) = &req.question_id {
-        let all = load_all_questions_from_db(&conn, true)?;
+        let all = load_questions_for_company(&conn, &auth.company_id, true)?;
         let q = all
             .into_iter()
             .find(|x| &x.id == qid)
@@ -3674,7 +3749,7 @@ async fn analyze_jd_blueprint(
         let conn = pool.conn.lock().unwrap();
         let auth = crate::iam::authenticate(&conn, &headers, None)?;
         crate::iam::require_permission(&auth, crate::iam::PERM_INTERVIEWS_CONDUCT)?;
-        let bank = load_all_questions_from_db(&conn, false)?;
+        let bank = load_questions_for_company(&conn, &auth.company_id, false)?;
         let ai_cfg = crate::ai::load_company_ai_config(&conn, &auth.company_id)?;
         (auth, bank, ai_cfg)
     };

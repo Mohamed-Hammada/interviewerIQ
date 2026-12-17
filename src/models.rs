@@ -107,6 +107,12 @@ pub struct QuestionSpec {
     pub tags: Vec<String>,
     #[serde(default)]
     pub version_num: Option<i32>,
+    #[serde(default = "default_global_owner")]
+    pub company_id: String,
+}
+
+fn default_global_owner() -> String {
+    "global".to_string()
 }
 
 fn default_roles() -> Vec<String> {

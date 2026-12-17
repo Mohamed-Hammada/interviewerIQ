@@ -143,6 +143,7 @@ pub fn parse_questions_csv(raw: &str) -> AppResult<Vec<QuestionSpec>> {
             evaluation_criteria: Vec::new(),
             tags: Vec::new(),
             version_num: None,
+            company_id: "global".into(),
         });
     }
     Ok(out)
@@ -201,9 +202,47 @@ pub fn import_questions_into_db(
     questions: &[QuestionSpec],
     create_new_version_on_edit: bool,
 ) -> AppResult<ValidationReport> {
+    import_questions_for_company(conn, questions, create_new_version_on_edit, "global")
+}
+
+pub fn import_questions_for_company(
+    conn: &mut Connection,
+    questions: &[QuestionSpec],
+    create_new_version_on_edit: bool,
+    owner_company_id: &str,
+) -> AppResult<ValidationReport> {
+    // Server-side ownership enforcement: tenants can NEVER overwrite 'global' or another company's questions!
+    if owner_company_id != "global" {
+        for q in questions {
+            let existing_co: Option<String> = conn
+                .query_row(
+                    "SELECT company_id FROM question WHERE id = ?1",
+                    params![q.id],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(eco) = existing_co {
+                if eco == "global" {
+                    return Err(AppError::Forbidden(format!(
+                        "Global question '{}' is immutable. Use Customize to create a company-owned copy.",
+                        q.id
+                    )));
+                }
+                if eco != owner_company_id {
+                    return Err(AppError::Forbidden(format!(
+                        "Cannot modify question '{}' owned by another company.",
+                        q.id
+                    )));
+                }
+            }
+        }
+    }
+
     let existing_ids: HashSet<String> = {
-        let mut stmt = conn.prepare("SELECT id FROM question")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut stmt = conn.prepare(
+            "SELECT id FROM question WHERE company_id = 'global' OR company_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![owner_company_id], |r| r.get::<_, String>(0))?;
         rows.filter_map(|r| r.ok()).collect()
     };
 
@@ -237,10 +276,11 @@ pub fn import_questions_into_db(
         if existing_ver.is_none() {
             tx.execute(
                 "INSERT INTO question
-                 (id, topic_id, subtopic_id, level, question_type, status, needs_verification, ar_needs_review, source, current_version_id, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?10)",
+                 (id, company_id, topic_id, subtopic_id, level, question_type, status, needs_verification, ar_needs_review, source, current_version_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?11)",
                 params![
                     q.id,
+                    owner_company_id,
                     topic_id,
                     subtopic_id,
                     q.level,
@@ -472,12 +512,41 @@ fn ensure_subtopic(
     Ok(id)
 }
 
+struct BaseQuestionRow {
+    id: String,
+    company_id: String,
+    topic: String,
+    subtopic: String,
+    level: i32,
+    qtype: String,
+    status: String,
+    needs_ver: bool,
+    ar_rev: bool,
+    source: String,
+    ver_id: String,
+    ver_num: i32,
+    roles_j: String,
+    strong_j: String,
+    weak_j: String,
+    misc_j: String,
+    crit_j: String,
+    steps_j: String,
+}
+
 pub fn load_all_questions_from_db(
     conn: &Connection,
     include_retired: bool,
 ) -> AppResult<Vec<QuestionSpec>> {
+    load_questions_for_company(conn, "global", include_retired)
+}
+
+pub fn load_questions_for_company(
+    conn: &Connection,
+    company_id: &str,
+    include_retired: bool,
+) -> AppResult<Vec<QuestionSpec>> {
     let sql = if include_retired {
-        "SELECT q.id, t.slug, st.slug, q.level, q.question_type, q.status,
+        "SELECT q.id, q.company_id, t.slug, st.slug, q.level, q.question_type, q.status,
                 q.needs_verification, q.ar_needs_review, q.source, q.current_version_id,
                 v.version_num, v.roles_json, v.strong_indicators_json, v.weak_indicators_json,
                 v.misconceptions_json, v.evaluation_criteria_json, v.scenario_steps_json
@@ -485,9 +554,10 @@ pub fn load_all_questions_from_db(
          JOIN topic t ON t.id = q.topic_id
          JOIN subtopic st ON st.id = q.subtopic_id
          JOIN question_version v ON v.id = q.current_version_id
+         WHERE (q.company_id = 'global' OR q.company_id = ?1)
          ORDER BY t.display_order, st.display_order, q.level, q.id"
     } else {
-        "SELECT q.id, t.slug, st.slug, q.level, q.question_type, q.status,
+        "SELECT q.id, q.company_id, t.slug, st.slug, q.level, q.question_type, q.status,
                 q.needs_verification, q.ar_needs_review, q.source, q.current_version_id,
                 v.version_num, v.roles_json, v.strong_indicators_json, v.weak_indicators_json,
                 v.misconceptions_json, v.evaluation_criteria_json, v.scenario_steps_json
@@ -495,91 +565,56 @@ pub fn load_all_questions_from_db(
          JOIN topic t ON t.id = q.topic_id
          JOIN subtopic st ON st.id = q.subtopic_id
          JOIN question_version v ON v.id = q.current_version_id
-         WHERE q.status != 'retired'
+         WHERE (q.company_id = 'global' OR q.company_id = ?1) AND q.status != 'retired'
          ORDER BY t.display_order, st.display_order, q.level, q.id"
     };
 
     let mut stmt = conn.prepare(sql)?;
-    let base_rows: Vec<(
-        String,
-        String,
-        String,
-        i32,
-        String,
-        String,
-        bool,
-        bool,
-        String,
-        String,
-        i32,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-    )> = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get::<_, i32>(6)? != 0,
-                r.get::<_, i32>(7)? != 0,
-                r.get(8)?,
-                r.get(9)?,
-                r.get(10)?,
-                r.get(11)?,
-                r.get(12)?,
-                r.get(13)?,
-                r.get(14)?,
-                r.get(15)?,
-                r.get(16)?,
-            ))
+    let base_rows: Vec<BaseQuestionRow> = stmt
+        .query_map(params![company_id], |r| {
+            Ok(BaseQuestionRow {
+                id: r.get(0)?,
+                company_id: r.get(1)?,
+                topic: r.get(2)?,
+                subtopic: r.get(3)?,
+                level: r.get(4)?,
+                qtype: r.get(5)?,
+                status: r.get(6)?,
+                needs_ver: r.get::<_, i32>(7)? != 0,
+                ar_rev: r.get::<_, i32>(8)? != 0,
+                source: r.get(9)?,
+                ver_id: r.get(10)?,
+                ver_num: r.get(11)?,
+                roles_j: r.get(12)?,
+                strong_j: r.get(13)?,
+                weak_j: r.get(14)?,
+                misc_j: r.get(15)?,
+                crit_j: r.get(16)?,
+                steps_j: r.get(17)?,
+            })
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut out = Vec::with_capacity(base_rows.len());
-    for (
-        id,
-        topic,
-        subtopic,
-        level,
-        qtype,
-        status,
-        needs_ver,
-        ar_rev,
-        source,
-        ver_id,
-        ver_num,
-        roles_j,
-        strong_j,
-        weak_j,
-        misc_j,
-        crit_j,
-        steps_j,
-    ) in base_rows
-    {
-        let (en_q, en_s, en_tw, en_hints) = load_text(conn, &ver_id, "en")?;
-        let (ar_q, ar_s, ar_tw, ar_hints) = load_text(conn, &ver_id, "ar")?;
-        let kps = load_kps(conn, &ver_id)?;
-        let links = load_links(conn, &id)?;
-        let tags = load_tags(conn, &id)?;
+    for row in base_rows {
+        let (en_q, en_s, en_tw, en_hints) = load_text(conn, &row.ver_id, "en")?;
+        let (ar_q, ar_s, ar_tw, ar_hints) = load_text(conn, &row.ver_id, "ar")?;
+        let kps = load_kps(conn, &row.ver_id)?;
+        let links = load_links(conn, &row.id)?;
+        let tags = load_tags(conn, &row.id)?;
 
         out.push(QuestionSpec {
-            id,
-            topic,
-            subtopic,
-            level,
-            question_type: qtype,
-            roles: serde_json::from_str(&roles_j).unwrap_or_default(),
-            status,
-            needs_verification: needs_ver,
-            ar_needs_review: ar_rev,
-            source,
+            id: row.id,
+            company_id: row.company_id,
+            topic: row.topic,
+            subtopic: row.subtopic,
+            level: row.level,
+            question_type: row.qtype,
+            roles: serde_json::from_str(&row.roles_j).unwrap_or_default(),
+            status: row.status,
+            needs_verification: row.needs_ver,
+            ar_needs_review: row.ar_rev,
+            source: row.source,
             en: LocalizedPrompt {
                 question: en_q,
                 scenario: en_s,
@@ -589,9 +624,9 @@ pub fn load_all_questions_from_db(
                 scenario: ar_s,
             },
             knowledge_points: kps,
-            strong_indicators: serde_json::from_str(&strong_j).unwrap_or_default(),
-            weak_indicators: serde_json::from_str(&weak_j).unwrap_or_default(),
-            misconceptions: serde_json::from_str(&misc_j).unwrap_or_default(),
+            strong_indicators: serde_json::from_str(&row.strong_j).unwrap_or_default(),
+            weak_indicators: serde_json::from_str(&row.weak_j).unwrap_or_default(),
+            misconceptions: serde_json::from_str(&row.misc_j).unwrap_or_default(),
             twist_probe: LocalizedText {
                 en: en_tw,
                 ar: ar_tw,
@@ -600,12 +635,12 @@ pub fn load_all_questions_from_db(
                 en: en_hints,
                 ar: ar_hints,
             },
-            scenario_steps: serde_json::from_str::<Vec<ScenarioStepSpec>>(&steps_j)
+            scenario_steps: serde_json::from_str::<Vec<ScenarioStepSpec>>(&row.steps_j)
                 .unwrap_or_default(),
             links,
-            evaluation_criteria: serde_json::from_str(&crit_j).unwrap_or_default(),
+            evaluation_criteria: serde_json::from_str(&row.crit_j).unwrap_or_default(),
             tags,
-            version_num: Some(ver_num),
+            version_num: Some(row.ver_num),
         });
     }
 

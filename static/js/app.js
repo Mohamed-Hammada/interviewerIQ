@@ -2656,18 +2656,24 @@ async function renderQuestionLibrary(initialFilter = {}) {
       .map((h, i) => `<div class="hint-row"><div><strong>#${i + 1}:</strong> ${formatCodeInline(h)}</div></div>`)
       .join("");
 
+    const isGlobal = !q.company_id || q.company_id === "global";
     detailEl.innerHTML = `
       <div class="panel-header">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <code dir="ltr" style="font-size:14px;font-weight:800;">${esc(q.id)}</code>
+          <span class="badge ${isGlobal ? "" : "badge-accent"}">${isGlobal ? "🌐 Global" : "🏢 Company Custom"}</span>
           <span class="badge badge-level">L${q.level}</span>
           <span class="badge badge-topic">${esc(q.topic)} / ${esc(q.subtopic)}</span>
           <span class="badge ${q.status === "reviewed" ? "badge-reviewed" : "badge-draft"}">${esc(q.status)} · v${q.version_num || 1}</span>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${q.status !== "reviewed" ? `<button class="btn btn-sm btn-success" onclick="markReviewed('${esc(q.id)}')">✓ ${ar ? "اعتماد كمراجَع" : "Mark Reviewed"}</button>` : ""}
-          <button class="btn btn-sm" onclick="openQuestionEditorModal('${esc(q.id)}')">${ar ? "تعديل" : "Edit"}</button>
-          <button class="btn btn-sm btn-danger" onclick="retireQuestionById('${esc(q.id)}')">${ar ? "أرشفة" : "Retire"}</button>
+          ${isGlobal
+            ? (can("questions:write")
+                ? `<button class="btn btn-sm btn-primary" onclick="customizeQuestionCopy('${esc(q.id)}')">📋 ${ar ? "تخصيص نسخة للشركة" : "Customize Copy"}</button>`
+                : `<span class="badge">Read-Only</span>`)
+            : `${q.status !== "reviewed" && can("questions:write") ? `<button class="btn btn-sm btn-success" onclick="markReviewed('${esc(q.id)}')">✓ ${ar ? "اعتماد كمراجَع" : "Mark Reviewed"}</button>` : ""}
+               ${can("questions:write") ? `<button class="btn btn-sm" onclick="openQuestionEditorModal('${esc(q.id)}')">${ar ? "تعديل" : "Edit"}</button>` : ""}
+               ${can("questions:delete") ? `<button class="btn btn-sm btn-danger" onclick="retireQuestionById('${esc(q.id)}')">${ar ? "أرشفة" : "Retire"}</button>` : ""}`}
         </div>
       </div>
 
@@ -4991,4 +4997,19 @@ window.openResumeJdAiModal = async function (candInfo) {
       if (out) out.innerHTML = `<div class="alert-box alert-danger">${esc(err.message)}</div>`;
     }
   });
+};
+
+
+window.customizeQuestionCopy = async function (sourceId) {
+  try {
+    const copy = await api(`/api/questions/${encodeURIComponent(sourceId)}/customize`, {
+      method: "POST",
+    });
+    state.selectedLibraryId = copy.id;
+    toast(`Created company copy ${copy.id} ✓`);
+    if (window.reloadQuestionBankTable) await window.reloadQuestionBankTable();
+    openQuestionEditorModal(copy.id);
+  } catch (err) {
+    toast(err.message);
+  }
 };
